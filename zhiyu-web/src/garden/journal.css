@@ -77,3 +77,52 @@
   .daily-journal .day-detail-entries {max-height:none}
   .report-journal .intensity-chart text {font-size:15px}
 }
+
+/* Keep the composer reachable even with all three permissions visible. */
+.treehouse {margin-inline:auto;max-height:none}
+.treehouse-messages {min-height:clamp(330px,44dvh,520px);max-height:64dvh;flex:auto}
+.treehouse>header>span {font-size:12px;font-weight:500;color:#405f45}
+.local-boundary {border-bottom:1px solid var(--line);padding:0 24px}
+.local-boundary summary {display:flex;align-items:center;gap:7px;min-height:44px;font-size:12px;color:#476249;cursor:pointer}
+.local-boundary summary::after {content:'展开';margin-left:auto}
+.local-boundary[open] summary::after {content:'收起'}
+.local-boundary p {margin:0 0 14px;font-size:12px;line-height:1.8}
+.chat-consent {background:#e6efdf;padding:10px 24px 14px}
+.chat-consent>label {font-weight:550}
+.chat-consent p {font-size:11px;color:#53654c}
+.optional-scopes {display:grid;grid-template-columns:1fr 1.15fr;gap:5px 22px}
+.optional-scopes label {margin:3px 0}
+.treehouse-target {padding:10px 24px}
+.treehouse-target p:only-child {margin:0}
+.treehouse-empty {padding-block:10px}
+.treehouse-empty h3 {font-size:21px;font-family:"Songti SC","SimSun",serif}
+.treehouse-empty>p {color:#53654c;font-size:13px;line-height:1.65}
+.scenario-buttons button {font-size:12px;line-height:1.6;min-height:48px;text-align:left}
+.scenario-buttons button svg {flex:none}
+.tree-message.guide .study-action-card {background:var(--paper);padding:18px;box-shadow:0 5px 18px #354b380c}
+.study-action-card header strong {font-size:16px}
+.study-action-card header span {background:#e4eedc;color:#405f45;padding:5px 9px;border-radius:15px}
+.tree-message.guide .study-action-card p {line-height:1.8;font-size:13px}
+.tree-message.guide .study-action-card .study-action-reason {background:#eaf1e5;border:0;border-radius:12px;padding:10px 14px;color:#435d40}
+.study-action-reason strong {display:block;margin-bottom:3px;font-size:12px}
+.tree-message .g-button {min-height:42px;font-size:13px}
+.tool-log ol {padding-left:20px;font-size:12px;line-height:1.85}
+.tool-log code {font-size:11px;overflow-wrap:anywhere}
+.tool-log small {display:block;color:#4c6146;line-height:1.65}
+.treehouse .chat-compose-dock .treehouse-privacy {color:#4c6146;font-size:11px}
+@media(max-width:760px) {
+  .optional-scopes {grid-template-columns:1fr;gap:0}
+  .treehouse-messages {min-height:265px;max-height:58dvh;flex:none}
+  .treehouse-empty .keeper {width:82px}
+  .treehouse-empty h3 {font-size:17px;line-height:1.55}
+  .treehouse-empty>p {font-size:12px}
+  .treehouse>header>span {font-size:11px}
+  .local-boundary,.treehouse-target,.chat-consent {padding-inline:14px}
+  .tree-message {max-width:100%}
+  .tree-message.guide .study-action-card {padding:12px}
+  .tree-message.guide .study-action-card .study-action-reason {padding:9px 10px;font-size:12px}
+  .tree-message .study-action-card .g-button {padding-inline:10px;font-size:12px}
+  .treehouse .chat-compose-dock .treehouse-privacy {font-size:10px;line-height:1.65}
+  .scenario-buttons {gap:7px;margin-top:14px}
+  .scenario-buttons button {padding:9px}
+}

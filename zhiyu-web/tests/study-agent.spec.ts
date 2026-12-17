@@ -36,7 +36,7 @@ test('study loop clarifies, requires confirmation, adapts feedback and allows an
     expect((await read()).tasks).toHaveLength(0)
     await page.getByRole('button',{name:'加入任务簿：打开资料，只看复习目录',exact:true}).click()
     await expect(page.getByRole('button',{name:'已加入',exact:true})).toBeDisabled()
-    await page.getByRole('navigation').getByRole('button',{name:'任务簿',exact:true}).click()
+    await page.getByRole('button',{name:'去任务簿查看'}).click()
     await page.getByRole('button',{name:'太难',exact:true}).click()
     await expect(page.getByText('已记录：太难，可用于调整后续建议')).toBeVisible()
     await openChat(page)
@@ -80,7 +80,7 @@ test('cloud, garden and feedback consents are independent and revocation clears 
   await page.route('**/api/garden/chat/status',route=>route.fulfill({json:{data:{configured:true}}}))
   await page.route('**/api/garden/chat/stream',async route=>{
     bodies.push(route.request().postDataJSON())
-    await route.fulfill({status:200,contentType:'text/event-stream',body:chatStream({text:'合成测试回复：先了解复习卡点。',source:'doubao',notice:'模拟豆包',needHelp:false,phase:'CLARIFY',activities:[]})})
+    await route.fulfill({status:200,contentType:'text/event-stream',body:chatStream({text:'合成测试回复：先了解复习卡点。',source:'doubao',notice:'模拟豆包',needHelp:false,phase:'CLARIFY',activities:[],toolTrace:['query_garden_state']})})
   })
   try {
     await openChat(page)
@@ -90,6 +90,8 @@ test('cloud, garden and feedback consents are independent and revocation clears 
     await expect(feedback).not.toBeChecked();await expect(feedback).toBeDisabled()
     await cloud.check();await send(page,'考试压力')
     expect(bodies.at(-1)).toMatchObject({cloudConsent:true,includeGardenContext:false,includeActionFeedback:false})
+    await page.getByText('工具请求 · 1 次').click()
+    await expect(page.locator('.tool-log')).toContainText('未授权读取，未提供花园或反馈数据。')
     await feedback.check();await expect(page.locator('.tree-message')).toHaveCount(0)
     await send(page,'再开始')
     expect(bodies.at(-1)).toMatchObject({includeGardenContext:false,includeActionFeedback:true,history:[]})
@@ -103,6 +105,39 @@ test('cloud, garden and feedback consents are independent and revocation clears 
     await page.setViewportSize({width:390,height:844})
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy()
   } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
+})
+
+test('a slow cloud reply shows real waiting time without resending the message',async({page})=>{
+  const headers=await enter(page)
+  let release!:()=>void
+  const gate=new Promise<void>(resolve=>{release=resolve})
+  let count=0
+  await page.route('**/api/garden/chat/status',route=>route.fulfill({json:{data:{configured:true}}}))
+  await page.route('**/api/garden/chat/stream',async route=>{
+    count++
+    await gate
+    await route.fulfill({contentType:'text/event-stream',body:chatStream({
+      text:'合成测试：这次要复习哪门课？',source:'doubao',phase:'CLARIFY',activities:[],needHelp:false
+    })})
+  })
+  try {
+    await page.clock.install()
+    await openChat(page)
+    await page.getByRole('checkbox',{name:/使用豆包：/}).check()
+    await page.getByLabel('想说的话').fill('考试复习')
+    await page.getByRole('button',{name:'发送消息'}).click()
+    await expect(page.locator('.streaming-message')).toBeVisible()
+    await page.clock.fastForward(11000)
+    await expect(page.locator('.streaming-message')).toContainText('不用重复发送')
+    await expect(page.getByRole('button',{name:'发送消息'})).toBeDisabled()
+    release()
+    await expect(page.locator('.streaming-message')).toHaveCount(0)
+    await expect(page.getByText('合成测试：这次要复习哪门课？')).toBeVisible()
+    expect(count).toBe(1)
+  } finally {
+    release()
+    expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()
+  }
 })
 
 test('safety pauses the composer and removes older recommendation buttons',async({page})=>{

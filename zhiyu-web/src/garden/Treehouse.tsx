@@ -5,6 +5,39 @@ import { Keeper, plantInfo } from './Art'
 import { ImageInput } from './ImageInput'
 // Keep the unverified provider-backed image flow hidden until explicitly enabled.
 const IMAGE_INPUT_ENABLED = import.meta.env.VITE_ENABLE_IMAGE_INPUT === 'true'
+
+function PendingReply({status,text,cloud}:{status:string;text:string;cloud:boolean}) {
+  const [seconds,setSeconds]=useState(0)
+  useEffect(()=>{
+    const start=performance.now()
+    const timer=window.setInterval(()=>setSeconds(Math.floor((performance.now()-start)/1000)),1000)
+    return ()=>window.clearInterval(timer)
+  },[])
+  return <div className="tree-message guide streaming-message">
+    <Keeper pose="listen"/>
+    <div>
+      <small className="reply-source">{status||'正在处理。'}</small>
+      <p>{text||<>{cloud?'等待豆包回复':'整理本地引导'}<span aria-hidden="true"> · {seconds} 秒</span></>}</p>
+      {cloud && !text && seconds>=10 && <small className="reply-source">仍在等待，暂时不用重复发送。回复通过校验后才会显示。</small>}
+    </div>
+  </div>
+}
+
+const toolNames:Record<string,string>={
+  query_garden_state:'请求花园资料', search_knowledge_base:'检索知识',
+  search_activities:'查找行动', propose_action:'提出建议', create_task:'请求创建任务'
+}
+function ToolTrace({calls,shared}:{calls:string[];shared:boolean}) {
+  return <details className="knowledge-sources tool-log">
+    <summary>工具请求 · {calls.length} 次</summary>
+    <ol>{calls.map((call,i)=><li key={i}>
+      {toolNames[call]??'其他请求'} <code>{call}</code>
+      {call==='query_garden_state'&&!shared&&<small>未授权读取，未提供花园或反馈数据。</small>}
+      {call==='create_task'&&<small>聊天工具不能直接创建任务。</small>}
+    </li>)}</ol>
+    <small>按请求顺序展示。工具可能被拒绝，实际引用请查看来源。</small>
+  </details>
+}
 type Phase = 'CLARIFY' | 'RECOMMEND' | 'PAUSE' | 'SAFETY' | 'EXPLAIN'
 type RetrievalTrace = { trigger:string; result:{ mode:string; status:string; filters:{timeLimit:number|null;emotion:string|null;scene:string|null;cognitiveLoad:string|null}; hits:{citation:Citation;vectorSimilarity:number;bm25:number;fusionScore:number}[] } }
 function KnowledgeTrace({trace}:{trace:RetrievalTrace[]}) {
@@ -44,7 +77,7 @@ function SourceLabels({citations,activitySources}:{citations:Citation[];activity
 type Citation = { id:string; title:string; source:string; content:string; sourceLocator?:string; sourceRelation?:string; boundary:string; version:string; reviewStatus:'PENDING'|'APPROVED'|'REJECTED'; reviewer:string; reviewedAt:string }
 type Reply = { text: string; source: string; notice: string; needHelp: boolean; activities: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
 type Message = { entryId?: string; role: 'user' | 'assistant'; text: string; notice?: string; activities?: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
-export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:Garden;busy:boolean;onHelp:()=>void;onBreathe:()=>void;onSelect:(id:string)=>void;onAdd:(activity:Activity,entryId?:string,confirmationToken?:string)=>Promise<Garden|null>}) {
+export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:{onTasks:()=>void;garden:Garden;busy:boolean;onHelp:()=>void;onBreathe:()=>void;onSelect:(id:string)=>void;onAdd:(activity:Activity,entryId?:string,confirmationToken?:string)=>Promise<Garden|null>}) {
   const latest=garden.entries[garden.entries.length-1]
   const [targetId,setTargetId]=useState(latest?.id??'')
   const target=garden.entries.find(entry=>entry.id===targetId)??latest
@@ -70,9 +103,13 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:
     }
     const added=alreadyAdded(activity)
     return <>
-      <button className="g-button secondary" disabled={disabled||typing||added} onClick={()=>void add(activity,message)}>
+      <button className="g-button secondary" disabled={disabled||added} onClick={()=>void add(activity,message)}>
         {added?'已加入':`加入任务簿：${activity.title}`}
       </button>
+      {added && <div className="adjust-action">
+        <button className="g-text" disabled={disabled||imageBusy} onClick={onTasks}>去任务簿查看<ArrowRight size={15}/></button>
+        <small>离开树屋会清空本页对话和草稿。</small>
+      </div>}
       {!added && activity.id.startsWith('exam_') && <div className="adjust-action" role="group" aria-label="调整复习建议">
         <button className="g-text" disabled={disabled||imageBusy} onClick={()=>void send('这一步太难了，能更简单一点吗？')}>太难了，简单点</button>
         <button className="g-text" disabled={disabled||imageBusy} onClick={()=>void send('换一种方法')}>换一种方法</button>
@@ -94,10 +131,10 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:
   const [draft,setDraft]=useState(''); const [messages,setMessages]=useState<Message[]>([])
   const [configured,setConfigured]=useState(false); const [cloud,setCloud]=useState(false); const [context,setContext]=useState(false)
   const [shareFeedback,setShareFeedback]=useState(false); const [safetyPaused,setSafetyPaused]=useState(false)
-  const [pending,setPending]=useState(false); const [typing,setTyping]=useState(false); const [visibleLength,setVisibleLength]=useState(0); const [error,setError]=useState(''); const [statusKnown,setStatusKnown]=useState(false)
+  const [pending,setPending]=useState(false); const [error,setError]=useState(''); const [statusKnown,setStatusKnown]=useState(false)
   const [streamText,setStreamText]=useState(''); const [streamStatus,setStreamStatus]=useState('')
   const [imageBusy,setImageBusy]=useState(false); const imageLock=useRef(false)
-  const lock=useRef(false); const alive=useRef(true); const bottom=useRef<HTMLDivElement>(null)
+  const lock=useRef(false); const alive=useRef(true); const bottom=useRef<HTMLDivElement>(null); const composer=useRef<HTMLTextAreaElement>(null)
   useEffect(()=>{
     alive.current=true
     request<{configured:boolean}>('/chat/status').then(status=>{
@@ -108,12 +145,24 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:
     return()=>{alive.current=false}
   },[])
   useEffect(()=>{bottom.current?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'nearest'})},[messages,pending])
-  useEffect(()=>{const last=messages[messages.length-1];if(last?.role==='assistant')setVisibleLength(last.text.length)},[messages])
+  useEffect(()=>{
+    const field=composer.current
+    if(!field)return
+    field.style.height='auto'
+    field.style.height=Math.min(field.scrollHeight+2,144)+'px'
+  },[draft])
+  function resetConversation() {
+    setMessages([])
+    setDraft('')
+    setFeedback('')
+    setError('')
+  }
   async function send(text:string,fromDraft=false) {
     if(!text.trim()||lock.current||imageLock.current||safetyPaused)return
     const submittedText=text.trim()
     const history=messages.slice(-12).map(({role,text,activities})=>({role,text,activityId:role==='assistant'&&activities?.[0]?.id.startsWith('exam_')?activities[0].id:undefined}))
     lock.current=true;setPending(true);setError('');setStreamStatus(cloud?'正在连接豆包。':'正在准备本地引导。')
+    setFeedback('')
     setMessages(previous=>[...previous,{role:'user',text:submittedText}])
     try {
       const result=await streamRequest<Reply>('/chat/stream',{text:submittedText,cloudConsent:cloud,includeGardenContext:cloud&&context,includeActionFeedback:cloud&&shareFeedback,entryId:target?.id,history},setStreamStatus,chunk=>setStreamText(previous=>previous+chunk))
@@ -125,12 +174,60 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:
     finally{lock.current=false;if(alive.current){setPending(false);setStreamText('');setStreamStatus('')}}
   }
   return <section className="treehouse"><header><div><Leaf size={20}/><h2>树屋倾诉</h2></div><span>{!statusKnown?'正在检查服务':configured?(cloud?'豆包 · 复习启动助手':'自助引导 · 可启用豆包'):'本地引导 · 未启用豆包'}</span></header>
-    <div className="chat-consent"><label className="consent"><input type="checkbox" disabled={!configured||pending||imageBusy} checked={cloud} onChange={e=>{setCloud(e.target.checked);setContext(false);setShareFeedback(false);setMessages([]);setDraft('');setFeedback('')}}/>使用豆包：同意将当前消息及本次对话发送给火山引擎方舟。</label><label className="consent"><input type="checkbox" disabled={!cloud||pending||imageBusy} checked={context} onChange={e=>{setContext(e.target.checked);setMessages([]);setDraft('');setFeedback('')}}/>同时提供最近三天的情绪诱因与未完成任务，帮助知知理解我。</label><label className="consent"><input type="checkbox" disabled={!cloud||pending||imageBusy} checked={shareFeedback} onChange={e=>{setShareFeedback(e.target.checked);setMessages([]);setDraft('');setFeedback('')}}/>允许使用近期行动反馈：将近七天最多 8 条复习行动的类型、完成/跳过、难度反馈与帮助评分发送给豆包。不含植物笔记和自定义任务。</label><p>切换选项会清空本页对话。关闭后不再发送新内容，不能撤回此前已发送的数据。服务商留存以你的方舟服务条款为准。本地引导也会参考这些复习行动反馈，但不外发。</p></div>
+    {configured ? <div className="chat-consent">
+      <label className="consent">
+        <input type="checkbox" disabled={pending||imageBusy||adding} checked={cloud} onChange={e=>{
+          setCloud(e.target.checked);setContext(false);setShareFeedback(false);resetConversation()
+        }}/>
+        使用豆包：同意将当前消息及本次对话发送给火山引擎方舟。
+      </label>
+      <div className="optional-scopes">
+        <label className="consent">
+          <input type="checkbox" disabled={!cloud||pending||imageBusy||adding} checked={context}
+            onChange={e=>{setContext(e.target.checked);resetConversation()}}/>
+          同时提供最近三天的情绪诱因与未完成任务。
+        </label>
+        <label className="consent">
+          <input type="checkbox" disabled={!cloud||pending||imageBusy||adding} checked={shareFeedback}
+            onChange={e=>{setShareFeedback(e.target.checked);resetConversation()}}/>
+          允许使用近期行动反馈：近七天最多 8 条复习行动的类型、完成或跳过、难度和帮助评分。
+        </label>
+      </div>
+      <p>切换选项会清空本页对话和草稿。关闭后停止发送新内容，已发送的数据无法撤回。留存以方舟服务条款为准。本地引导会参考行动反馈，不外发。</p>
+    </div> : <details className="local-boundary">
+      <summary><ShieldCheck size={16}/>本地引导会用到哪些记录？</summary>
+      <p>只在本服务内使用本次对话和近七天最多 8 条复习行动反馈，不发送给外部模型。包括完成或跳过、难度和帮助评分，不含植物笔记或自定义任务。</p>
+    </details>}
     <div className="treehouse-target">{target?<><label htmlFor="treehouse-plant">推荐行动关联的植物</label><select id="treehouse-plant" value={target.id} disabled={pending||busy||adding} onChange={e=>selectPlant(e.target.value)}>{[...garden.entries].reverse().map(entry=><option key={entry.id} value={entry.id}>{plantInfo(entry.plant).name} · {entry.date} · {entry.note.slice(0,30)||'这份感受'}</option>)}</select><p className="muted-copy">完成行动后，这株植物会成长；跳过不会扣减成长。此选择只用于关联任务。</p></>:<p className="muted-copy">还没有情绪植物。推荐行动会独立加入任务簿；播种后，可以为植物添加行动。</p>}</div>
     {feedback&&<p className="form-feedback" role="status">{feedback}</p>}
     {error&&<p className="g-error" role="alert">{error}</p>}
-    <div className="treehouse-messages" aria-live="polite">{messages.length===0?<div className="treehouse-empty"><Keeper pose="listen"/><h3>我是守园人知知。<br/>这次复习，最难开始的是哪一步？</h3><p>{cloud?'先了解卡点，再推荐一个复习小行动；是否加入任务由你决定。':'当前提供固定自助引导，不调用外部模型。'}</p><div className="scenario-buttons">{['考前有点慌','学不进去了','资料太多，不知道从哪开始','担心学不会'].map(text=><button key={text} disabled={pending||imageBusy||safetyPaused} onClick={()=>void send(text)}>{text}<ArrowRight size={14}/></button>)}</div></div>:messages.map((message,i)=>{const isLatest=i===messages.length-1&&message.role==='assistant';return <div className={`tree-message ${message.role==='user'?'user':'guide'}`} key={i}>{message.role==='assistant'&&<Keeper pose="listen"/>}<div>{message.phase&&<small className="reply-source">{{EXPLAIN:'有依据的知识说明',CLARIFY:'先了解卡点',RECOMMEND:'一个复习小行动',PAUSE:'暂不安排任务',SAFETY:'先照顾安全'}[message.phase]}</small>}<p>{isLatest?message.text.slice(0,visibleLength):message.text}</p>{message.role==='assistant'&&<><KnowledgeTrace trace={message.retrievalTrace??[]} /><SourceLabels citations={message.citations??[]} activitySources={message.activitySources??[]} /></>}{message.notice&&<small className="reply-source">{message.notice}</small>}{message.toolTrace && message.toolTrace.length > 0 && <small className="reply-source">工作流：{message.toolTrace.join(' → ')}</small>}{!safetyPaused&&message.activities?.map(activity=><article key={activity.id} className="study-action-card" aria-label="复习行动建议"><header><strong>{activity.title}</strong><span>约 {activity.minutes} 分钟</span></header><p>{activity.instructions}</p>{message.recommendationReason&&<p className="study-action-reason">为什么推荐：{message.recommendationReason}</p>}{actionControls(message,activity,isLatest)}</article>)}</div></div>})}{pending&&<div className="tree-message guide streaming-message"><Keeper pose="listen"/><div><small className="reply-source">{streamStatus||'正在处理。'}</small><p>{streamText||'正在等待回应。'}</p></div></div>}{typing&&<div role="status" className="typing-status"><span>知知正在回应</span><i/><i/><i/></div>}<div ref={bottom}/></div>
+    <div className="treehouse-messages" aria-live="polite">
+      {messages.length===0?
+        <div className="treehouse-empty"><Keeper pose="listen"/><h3>这次复习，最难开始的是哪一步？</h3><p>{cloud?'先了解卡点，再推荐一个复习小行动；是否加入任务由你决定。':'可以从下面选一句，或直接写下你的卡点。'}</p><div className="scenario-buttons">{['考前有点慌','学不进去了','资料太多，不知道从哪开始','担心学不会'].map(text=><button key={text} disabled={pending||imageBusy||safetyPaused} onClick={()=>void send(text)}>{text}<ArrowRight size={14}/></button>)}</div></div> :
+        messages.map((message,i)=>{
+          const isLatest=i===messages.length-1&&message.role==='assistant'
+          return <div className={`tree-message ${message.role==='user'?'user':'guide'}`} key={i}>{message.role==='assistant'&&<Keeper pose="listen"/>}
+            <div>
+              {message.phase&&<small className="reply-source">{{EXPLAIN:'有依据的知识说明',CLARIFY:'先了解卡点',RECOMMEND:'一个复习小行动',PAUSE:'暂不安排任务',SAFETY:'先照顾安全'}[message.phase]}</small>}
+              <p>{message.text}</p>
+              {message.role==='assistant'&&<><KnowledgeTrace trace={message.retrievalTrace??[]} /><SourceLabels citations={message.citations??[]} activitySources={message.activitySources??[]} /></>}
+              {message.notice&&<small className="reply-source">{message.notice}</small>}
+              {message.toolTrace && message.toolTrace.length > 0 &&
+                <ToolTrace calls={message.toolTrace} shared={context||shareFeedback}/>}
+              {!safetyPaused&&message.activities?.map(activity=>
+                <article key={activity.id} className="study-action-card" aria-label="复习行动建议">
+                  <header><strong>{activity.title}</strong><span>约 {activity.minutes} 分钟</span></header>
+                  <p>{activity.instructions}</p>
+                  {message.recommendationReason&&<p className="study-action-reason"><strong>为什么推荐</strong>{message.recommendationReason}</p>}
+                  {actionControls(message,activity,isLatest)}
+                </article>)}
+            </div>
+          </div>
+        })}
+      {pending&&<PendingReply status={streamStatus} text={streamText} cloud={cloud}/>}
+      <div ref={bottom}/>
+    </div>
     <div className="treehouse-actions"><button className="g-text" onClick={onHelp}>查看求助方式</button><button className="g-text" onClick={onBreathe}><Wind size={17}/>先一起呼吸两分钟</button>{!safetyPaused&&garden.entries.length>0&&<button className="g-text" onClick={()=>onSelect(garden.entries[garden.entries.length-1].id)}>打开最近植物的练习<ArrowRight size={15}/></button>}</div>
     {safetyPaused&&<p className="form-feedback" role="status">本次对话的普通复习建议已暂停，请先查看现实求助方式。没有自动通知任何人。</p>}
-    <div className="chat-compose-dock"><div className="quick-emotions">{['不知道从哪里开始','资料太多','担心学不会','想先休息'].map(text=><button key={text} disabled={pending||typing||imageBusy||safetyPaused} onClick={()=>void send(text)}>{text}</button>)}</div>{IMAGE_INPUT_ENABLED&&<ImageInput disabled={pending||typing||safetyPaused} onBusyChange={value=>{imageLock.current=value;setImageBusy(value)}} onUse={text=>{if(draft.trim()){setError('输入框里还有文字，请先发送或清空，再放入图片识别草稿。');return false}setDraft(text);setError('');return true}}/>}<form className="tree-composer" onSubmit={e=>{e.preventDefault();void send(draft,true)}}><label className="sr-only" htmlFor="tree-draft">想说的话</label><textarea id="tree-draft" disabled={pending||typing||imageBusy||safetyPaused} value={draft} maxLength={1000} rows={1} onChange={e=>{setDraft(e.target.value);e.target.style.height='auto';e.target.style.height=`${Math.min(e.target.scrollHeight,144)}px`}} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();void send(draft,true)}}} placeholder="说说复习卡点，或你愿意先花几分钟…"/><button className="g-button" disabled={!draft.trim()||pending||typing||imageBusy||safetyPaused} aria-label="发送消息">发送<ArrowRight size={16}/></button></form><p className="treehouse-privacy"><ShieldCheck size={13}/>本应用不持久保存聊天正文，离开树屋清空页面记录。发送的内容经过后端处理；启用豆包后还会发送到服务商。不是紧急求助通道。</p></div></section>
+    <div className="chat-compose-dock"><div className="quick-emotions">{['不知道从哪里开始','资料太多','担心学不会','想先休息'].map(text=><button key={text} disabled={pending||imageBusy||safetyPaused} onClick={()=>void send(text)}>{text}</button>)}</div>{IMAGE_INPUT_ENABLED&&<ImageInput disabled={pending||safetyPaused} onBusyChange={value=>{imageLock.current=value;setImageBusy(value)}} onUse={text=>{if(draft.trim()){setError('输入框里还有文字，请先发送或清空，再放入图片识别草稿。');return false}setDraft(text);setError('');return true}}/>}<form className="tree-composer" onSubmit={e=>{e.preventDefault();void send(draft,true)}}><label className="sr-only" htmlFor="tree-draft">想说的话</label><textarea ref={composer} id="tree-draft" disabled={pending||imageBusy||safetyPaused} value={draft} maxLength={1000} rows={1} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(draft,true)}}} placeholder="说说复习卡点，或你愿意先花几分钟…"/><button className="g-button" disabled={!draft.trim()||pending||imageBusy||safetyPaused} aria-label="发送消息">发送<ArrowRight size={16}/></button></form><p className="treehouse-privacy"><ShieldCheck size={13}/>本应用不持久保存聊天正文，离开树屋清空页面记录。发送的内容经过后端处理；启用豆包后还会发送到服务商。不是紧急求助通道。</p></div></section>
 }
