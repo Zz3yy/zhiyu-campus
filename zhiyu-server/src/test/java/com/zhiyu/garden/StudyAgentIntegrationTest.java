@@ -72,9 +72,11 @@ class StudyAgentIntegrationTest {
         var without=ask(true,false,false,true);
         String baseline=received.get();
         assertEquals("exam_outline",without.activities().getFirst().id());
+        assertFalse(without.recommendationReason().contains("上次你觉得"));
         assertFalse(baseline.contains("TOO_HARD"));assertFalse(baseline.contains("PRIVATE_OWNER_NOTE"));
         var with=ask(true,false,true,true);String shared=received.get();
         assertEquals("exam_open",with.activities().getFirst().id());
+        assertTrue(with.recommendationReason().contains("上次你觉得「打开资料，只看复习目录」太难"));
         assertFalse(shared.contains("TOO_HARD"));assertFalse(shared.contains("NOT_HELPFUL"));
         assertFalse(shared.contains("PRIVATE_OWNER_NOTE"));assertFalse(shared.contains("PRIVATE_CUSTOM_TITLE"));
         assertFalse(shared.contains(taskId));assertFalse(shared.contains("completedAt"));

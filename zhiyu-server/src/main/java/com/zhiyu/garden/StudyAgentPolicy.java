@@ -8,7 +8,11 @@ final class StudyAgentPolicy {
     private StudyAgentPolicy() {}
     private static final List<String> EFFORT = List.of("exam_open", "exam_outline", "exam_paragraph", "exam_question");
     record Feedback(String activityId, String status, Integer helpfulScore, String feedback) {}
-    record Plan(String phase, ActivityCatalog.Activity action, String guidance, String reason) {
+    record Plan(String phase, ActivityCatalog.Activity action, String guidance, String reason,
+                List<ActivityCatalog.Activity> options, String constraints) {
+        Plan(String phase, ActivityCatalog.Activity action, String guidance, String reason) {
+            this(phase, action, guidance, reason, action == null ? List.of() : List.of(action), "");
+        }
         Plan(String phase, ActivityCatalog.Activity action, String guidance) { this(phase, action, guidance, ""); }
         List<ActivityCatalog.Activity> activities() { return action == null ? List.of() : List.of(action); }
         List<String> activityIds() { return action == null ? List.of() : List.of(action.id()); }
@@ -76,37 +80,40 @@ final class StudyAgentPolicy {
         Map<String, Feedback> latestByAction = new LinkedHashMap<>();
         feedback.forEach(item -> latestByAction.putIfAbsent(item.activityId(), item));
         Set<String> avoid = new HashSet<>();
+        int effortCeiling = EFFORT.size();
         String lastShown = null;
         for (var message : history) {
             if (message.role().equals("assistant")) {
                 var ids = shownActions(List.of(message));
                 if (!ids.isEmpty()) lastShown = ids.getLast();
-            } else if (lastShown != null && (wantsAlternative(message.text()) || wantsSimpler(message.text()))) avoid.add(lastShown);
+            } else if (lastShown != null) {
+                if (wantsAlternative(message.text()) || wantsSimpler(message.text())) avoid.add(lastShown);
+                if (wantsSimpler(message.text())) effortCeiling = Math.min(effortCeiling, EFFORT.indexOf(lastShown));
+            }
         }
-        latestByAction.values().stream().filter(StudyAgentPolicy::unhelpful).forEach(item -> avoid.add(item.activityId()));
-        int effortCeiling = EFFORT.size();
+        boolean earlierReduction = effortCeiling < EFFORT.size();
+        // Feedback arrives newest first. A newer outcome for an action supersedes its old rating.
+        latestByAction.values().stream().filter(item -> unhelpful(item) || "TOO_HARD".equals(item.feedback()))
+            .forEach(item -> avoid.add(item.activityId()));
         if (latest != null) {
-            if ("TOO_HARD".equals(latest.feedback())) effortCeiling = EFFORT.indexOf(latest.activityId());
+            if ("TOO_HARD".equals(latest.feedback())) effortCeiling = Math.min(effortCeiling, EFFORT.indexOf(latest.activityId()));
             else if ("SKIPPED".equals(latest.status())) avoid.add(latest.activityId());
             // Completion alone never dictates the next action. No implicit escalation without a new blocker.
-            else if (!unhelpful(latest) && currentBlocker.isEmpty() && !repeat) effortCeiling = EFFORT.indexOf(latest.activityId()) + 1;
+            else if (!unhelpful(latest) && currentBlocker.isEmpty() && !repeat) effortCeiling = Math.min(effortCeiling, EFFORT.indexOf(latest.activityId()) + 1);
         }
         // Chat metadata is only a preference hint; it never authorizes task writes or supplies task outcomes.
         if (simpler) effortCeiling = Math.min(effortCeiling, EFFORT.indexOf(previous));
         if (change || simpler) avoid.addAll(shown);
         else if (!repeat && previous != null) avoid.add(previous);
-        int budget = timeBudget(text);
-        if (budget == 0) {
-            for (int i = history.size() - 1; i >= 0 && budget == 0; i--)
-                if (history.get(i).role().equals("user")) budget = timeBudget(history.get(i).text());
-        }
+        Integer requested = KnowledgeBase.userFilters(history, text).timeLimit();
+        int budget = requested == null ? 0 : requested;
         final int minutes = budget == 0 ? 3 : budget;
         final int ceiling = effortCeiling;
         List<ActivityCatalog.Activity> eligible = ranking.stream()
             .filter(id -> !avoid.contains(id) && EFFORT.indexOf(id) < ceiling)
             .map(id -> ActivityCatalog.STUDY.stream().filter(a -> a.id().equals(id)).findFirst().orElseThrow())
             .filter(a -> a.minutes() <= minutes).toList();
-        if (eligible.isEmpty() && simpler) return new Plan("CLARIFY", null,
+        if (eligible.isEmpty() && (simpler || earlierReduction)) return new Plan("CLARIFY", null,
             "暂时没有更轻的步骤了。可以先停一下，或者告诉我，刚才哪一步最费力？");
         if (eligible.isEmpty()) return new Plan("CLARIFY", null, change
             ? "这几种小行动都没对上你的需要，我先不重复推了。是步骤本身不适合，还是你更需要把眼前的事情排个先后？"
@@ -123,14 +130,22 @@ final class StudyAgentPolicy {
             case "exam_question" -> "用一道熟悉题找回切入点，只读题干和条件，不要求解完。";
             default -> "直接接触一小段内容，让这次开始落在具体材料上，不要求读完整章。";
         };
-        if ("URGENT".equals(contextBlocker)) reason = "你提到事情多、怕来不及，这次选择一个能落到具体资料上的起点。" + reason;
-        if (simpler) reason = "你觉得刚才那一步太难，这次减少了要做的事。" + reason;
-        else if (change) reason = "这次避开刚才展示过的方案。" + reason;
-        if (latest != null && "TOO_HARD".equals(latest.feedback())) reason += "考虑到你上次反馈太难，已减少步骤、降低门槛。";
-        else if (latest != null && unhelpful(latest)) reason += "已避开你近期反馈没有帮助或评分较低的行动。";
-        else if (latest != null && "SKIPPED".equals(latest.status())) reason += "上次跳过的原因不作推断，这次先换个起点。";
-        else if (latest != null && "DONE".equals(latest.status()) && latest.helpfulScore() == null) reason += "上次完成但未评分，不推断效果。";
-        if (budget > 0) reason += "预计时长不超过你表达的时间意愿。";
+        String constraints = "";
+        if (simpler) constraints = "你觉得上一步太难，这次少做一点。";
+        else if (earlierReduction) constraints = "按你刚才的要求，继续减少步骤。";
+        else if (change && !shown.isEmpty()) constraints = "这次避开刚才展示过的方案。";
+        else if ("URGENT".equals(contextBlocker)) constraints = "你担心来不及，先选一个能马上开始的步骤。";
+        if (latest != null) {
+            String title = ActivityCatalog.STUDY.stream().filter(a -> a.id().equals(latest.activityId()))
+                .map(ActivityCatalog.Activity::title).findFirst().orElse("上次的行动");
+            if ("TOO_HARD".equals(latest.feedback())) constraints += "上次你觉得「" + title + "」太难，这次降低门槛。";
+            else if (unhelpful(latest)) constraints += "根据上次的反馈，这次避开「" + title + "」。";
+            else if ("SKIPPED".equals(latest.status())) constraints += "上次跳过的原因不作推断，这次先换个起点。";
+            else if ("DONE".equals(latest.status()) && latest.helpfulScore() == null) constraints += "上次完成但未评分，不推断效果。";
+            else if (repeat && action.id().equals(latest.activityId()) && latest.helpfulScore() != null)
+                constraints += "你想再试一次，上次给这项行动的帮助度是 " + latest.helpfulScore() + "/5。";
+        }
+        if (budget > 0) constraints += "这一步在你愿意花的 " + budget + " 分钟内。";
         String guidance;
         if (simpler) guidance = "那就再缩小一步。看看这个起点合不合适，随时可以停下。";
         else if (change) guidance = variant(history, "可以换。刚才那条先放下，这次从另一种方式切入。", "有，我们换个起点，不继续重复刚才那条。");
@@ -144,29 +159,19 @@ final class StudyAgentPolicy {
             case "TIRED" -> "现在精力不多，就别把起步定得太重。这个步骤做完可以停，你也可以选择先休息。";
             default -> variant(history, "这次先留一个具体的小起点。做不做、是否继续，都由你决定。", "我们可以从眼前这一小步试起，不要求接着完成一整章。");
         };
-        return new Plan("RECOMMEND", action, guidance, reason);
+        // Use exactly the same eligible set for local guidance, retrieval and tool proposals.
+        var options = new ArrayList<ActivityCatalog.Activity>();
+        options.add(action);
+        if (!repeat || !action.id().equals(repeatId)) {
+            ActivityCatalog.STUDY.stream().filter(eligible::contains)
+                .filter(a -> !a.equals(action) && !shown.contains(a.id())).forEach(options::add);
+        }
+        return new Plan("RECOMMEND", action, guidance, constraints + reason, List.copyOf(options), constraints);
     }
 
-    /** Search stays inside the same bounded catalog and feedback constraints as the fallback plan. */
     static List<ActivityCatalog.Activity> searchCandidates(String text, List<GardenChatController.Message> history, List<Feedback> feedback, int minutes) {
-        Plan plan = decide(text, history, feedback);
-        if (!"RECOMMEND".equals(plan.phase()) || plan.action() == null) return List.of();
-        var shown = shownActions(history);
-        int effortLimit = wantsSimpler(text) && !shown.isEmpty() ? EFFORT.indexOf(shown.getLast()) : EFFORT.size();
-        Set<String> avoid = new HashSet<>(shown);
-        feedback.stream().filter(StudyAgentPolicy::unhelpful).map(Feedback::activityId).forEach(avoid::add);
-        feedback.stream().filter(item -> "TOO_HARD".equals(item.feedback())).map(Feedback::activityId).forEach(avoid::add);
         int ceiling = minutes <= 0 ? 3 : Math.min(minutes, 3);
-        List<ActivityCatalog.Activity> result = new ArrayList<>();
-        result.add(plan.action());
-        ActivityCatalog.STUDY.stream()
-            .filter(activity -> !activity.id().equals(plan.action().id()))
-            .filter(activity -> !avoid.contains(activity.id()))
-            .filter(activity -> EFFORT.indexOf(activity.id()) < effortLimit)
-            .filter(activity -> activity.minutes() <= ceiling)
-            .limit(2)
-            .forEach(result::add);
-        return List.copyOf(result);
+        return decide(text, history, feedback).options().stream().filter(a -> a.minutes() <= ceiling).limit(3).toList();
     }
 
     private static String variant(List<GardenChatController.Message> history, String first, String second) {
@@ -199,16 +204,5 @@ final class StudyAgentPolicy {
     }
     private static boolean unhelpful(Feedback item) {
         return "NOT_HELPFUL".equals(item.feedback()) || (item.helpfulScore() != null && item.helpfulScore() <= 2);
-    }
-    private static int timeBudget(String text) {
-        var matcher = java.util.regex.Pattern.compile("(?:只有|最多|愿意|先用|先做|可以花|有|能做|能花)\\s*([0-9]+|一|两|二|三)\\s*分钟").matcher(text);
-        int budget = 0;
-        while (matcher.find()) {
-            budget = switch (matcher.group(1)) {
-                case "一" -> 1; case "两", "二" -> 2; case "三" -> 3;
-                default -> { try { yield Math.min(3, Integer.parseInt(matcher.group(1))); } catch (NumberFormatException e) { yield 3; } }
-            };
-        }
-        return budget;
     }
 }

@@ -45,6 +45,7 @@ test('study loop clarifies, requires confirmation, adapts feedback and allows an
     const open=page.getByRole('button',{name:'加入任务簿：只打开一份复习资料',exact:true})
     await expect(open).toBeVisible()
     await expect(page.locator('.tree-message.guide').last()).toContainText('降低门槛')
+    await expect(page.locator('.study-action-reason').last()).toContainText('「打开资料，只看复习目录」太难')
     await open.click()
     await page.getByRole('navigation').getByRole('button',{name:'任务簿',exact:true}).click()
     await page.getByRole('button',{name:'完成行动',exact:true}).click()
@@ -55,6 +56,7 @@ test('study loop clarifies, requires confirmation, adapts feedback and allows an
     await send(page,'继续复习')
     await send(page,'还是上次，再做一次')
     await expect(open).toBeEnabled()
+    await expect(page.locator('.study-action-reason').last()).toContainText('5/5')
     await open.click()
     await expect(page.getByRole('button',{name:'已加入',exact:true})).toBeDisabled()
     const tasks=(await read()).tasks

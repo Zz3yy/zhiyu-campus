@@ -490,7 +490,7 @@ public class GardenChatController {
             this.garden = garden; this.input = input; this.plan = plan; this.feedback = feedback;
         }
         String reason(ActivityCatalog.Activity selected) {
-            return proposedReason.isBlank() || selected == null ? plan.reason() : proposedReason;
+            return proposedReason.isBlank() || selected == null ? plan.reason() : plan.constraints() + proposedReason;
         }
     }
 

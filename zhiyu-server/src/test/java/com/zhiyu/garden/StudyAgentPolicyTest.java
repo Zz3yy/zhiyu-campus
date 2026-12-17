@@ -42,6 +42,32 @@ class StudyAgentPolicyTest {
             assertNotEquals(id,plan("继续",id,"DONE",1,null).action().id());
         }
     }
+    @Test void anotherMethodKeepsTheEasierRequestAndTimeLimitAcrossTurns() {
+        var history = new ArrayList<>(HISTORY);
+        history.add(new GardenChatController.Message("assistant", "建议读一段", "exam_paragraph"));
+        history.add(new GardenChatController.Message("user", "太难了，最多一分钟"));
+        history.add(new GardenChatController.Message("assistant", "看看目录", "exam_outline"));
+        var plan = StudyAgentPolicy.decide("换一种方法", history, List.of());
+        assertEquals("exam_open", plan.action().id());
+        assertTrue(plan.reason().contains("1 分钟"));
+        assertEquals(plan.activities(), StudyAgentPolicy.searchCandidates("换一种方法", history, List.of(), 3));
+        history.add(new GardenChatController.Message("user", "换一种方法"));
+        history.add(new GardenChatController.Message("assistant", "只打开", "exam_open"));
+        assertTrue(StudyAgentPolicy.searchCandidates("现在有三分钟，换一种", history, List.of(), 3).isEmpty());
+    }
+    @Test void latestFeedbackLimitsToolsAndNamesOnlyTheCatalogAction() {
+        var difficult = List.of(new StudyAgentPolicy.Feedback("exam_outline","SKIPPED",null,"TOO_HARD"));
+        var plan = StudyAgentPolicy.decide("复习", HISTORY, difficult);
+        assertTrue(plan.reason().contains("打开资料，只看复习目录"));
+        assertEquals(plan.activities(), StudyAgentPolicy.searchCandidates("复习", HISTORY, difficult, 3));
+        var changed = List.of(new StudyAgentPolicy.Feedback("exam_outline","DONE",4,null), difficult.getFirst());
+        var repeat = StudyAgentPolicy.decide("还是上次，再做一次", HISTORY, changed);
+        assertTrue(repeat.reason().contains("4/5"));
+        assertEquals("exam_outline", repeat.action().id());
+        assertEquals(repeat.activities(), StudyAgentPolicy.searchCandidates("还是上次，再做一次", HISTORY, changed, 3));
+        assertTrue(StudyAgentPolicy.searchCandidates("担心学不会", HISTORY, changed, 1).stream()
+            .allMatch(activity -> activity.minutes() <= 1));
+    }
     @Test void exhaustedCatalogAsksRatherThanRecyclingUnhelpfulActions() {
         var feedback=ActivityCatalog.STUDY.stream().map(a->new StudyAgentPolicy.Feedback(a.id(),"SKIPPED",null,"NOT_HELPFUL")).toList();
         var result=StudyAgentPolicy.decide("继续",HISTORY,feedback);

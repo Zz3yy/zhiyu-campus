@@ -222,7 +222,7 @@ public class KnowledgeBase {
         List<String> texts = new ArrayList<>(history.stream().filter(m -> m.role().equals("user")).map(GardenChatController.Message::text).toList()); texts.add(latest);
         Integer minutes = null; String scene = null; String load = null;
         for (String text : texts) {
-            var time = Pattern.compile("(?:只有|最多|愿意|可以|花|有|就|剩|用|给自己)\\s*([0-9]{1,2}|一|二|两|三|五|十)\\s*分钟").matcher(text);
+            var time = Pattern.compile("(?:只有|最多|愿意|可以|先做|能做|花|有|就|剩|用|给自己)\\s*([0-9]{1,2}|一|二|两|三|五|十)\\s*分钟").matcher(text);
             while (time.find()) {
                 String n = time.group(1); int value = switch (n) { case "一" -> 1; case "二", "两" -> 2; case "三" -> 3; case "五" -> 5; case "十" -> 10; default -> Integer.parseInt(n); };
                 if (value >= 1 && value <= 60) minutes = value;
