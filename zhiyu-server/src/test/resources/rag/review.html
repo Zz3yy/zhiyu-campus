@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>知愈校园 · 检索相关性标注</title>
+<style>
+*{box-sizing:border-box}
+:root{--blue:#002FA7;--line:1px solid #d5d5d5;accent-color:var(--blue);font:15px/1.6 "Helvetica Neue",Helvetica,Arial,"Microsoft YaHei",sans-serif;color:#151515}
+body{margin:0;background:#FFF}
+header,.tools,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{padding:18px 3vw;border-bottom:1px solid;gap:14px}
+header strong{font-size:20px;letter-spacing:-.6px;margin-right:auto}
+button,input,select{font:inherit;border:var(--line);background:white;color:inherit;padding:8px 12px;border-radius:0;max-width:100%}
+input[type=checkbox]{width:19px;height:19px;flex:none;margin:3px 0}
+button,label,select{cursor:pointer}
+button.primary,button[aria-current]{background:var(--blue);color:white;border-color:var(--blue)}
+button:disabled{color:#777;cursor:default;background:#F7F7F8;border:var(--line)}
+button:enabled:hover{border-color:var(--blue);text-decoration:underline}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+main{display:grid;grid-template-columns:minmax(360px,34%) minmax(0,1fr)}
+aside,section{padding:2vw 3vw;min-width:0;overflow:auto;height:auto}
+aside{border-right:var(--line);background:#F7F7F8}
+#number{font-size:clamp(54px,6vw,98px);line-height:1;color:var(--blue);font-weight:700;letter-spacing:-.08em}
+h1{font-size:clamp(21px,1.8vw,34px);line-height:1.45;margin:20px 0}
+p{margin:10px 0 16px}
+small,.hint{color:#505050;font-size:14px;overflow-wrap:anywhere}
+nav{margin:14px 0;display:grid;grid-template-columns:repeat(8,1fr);gap:4px;font-variant-numeric:tabular-nums}
+nav button{padding:7px 0;font-size:14px}
+nav .done{box-shadow:inset 0 -4px var(--blue)}
+#progress,#count{font-weight:bold;color:var(--blue)}
+.tools{background:white;position:sticky;top:-2vw;padding:12px 0;border-bottom:1px solid;z-index:1}
+#search{min-width:120px;flex:1}
+article label{padding:18px 4px;border-bottom:var(--line);display:flex;align-items:flex-start;gap:15px}
+article label:hover,article label:has(:checked){background:#F7F7F8}
+article label:has(:checked) strong{color:var(--blue)}
+article strong{font-size:17px;display:block}
+article span{overflow-wrap:anywhere}
+#noneLabel{display:flex;align-items:center;gap:10px;margin:20px 0}
+#message:empty{display:none}
+#message{padding:8px 3vw;background:var(--blue);color:white}
+body{display:flex;flex-direction:column;height:100dvh}
+main{min-height:0;flex:1}
+@media(max-width:820px){
+ body{display:block;height:auto}main{display:block}aside,section{padding:20px;overflow:visible}
+ aside{border:none;border-bottom:var(--line)}.tools{top:0}header{padding:14px 20px}header strong{width:100%}
+ nav{grid-template-columns:repeat(8,minmax(0,1fr))}#number{font-size:44px}button,input,select{font-size:14px}
+}
+</style>
+<header>
+  <strong>知愈校园 / 检索相关性标注</strong>
+  <input id="reviewer" aria-label="标注人代号" maxlength="24" size="12" placeholder="标注人代号">
+  <select id="slot" aria-label="标注组"><option value="a">标注 A</option><option value="b">标注 B</option></select>
+  <input id="file" type="file" accept=".json" hidden>
+  <button id="resume">导入进度</button>
+  <button id="save" class="primary">保存进度</button>
+</header>
+<div id="message" role="status"></div>
+<main>
+<aside>
+  <div class="row"><div id="number"></div><strong style="margin-left:auto" id="progress"></strong></div>
+  <h1 id="question"></h1>
+  <p class="hint" id="filters"></p>
+  <p>勾选能直接回答问题或给出可执行步骤的全部条目。仅有相同关键词时不选。请看完候选后再确认。</p>
+  <label id="noneLabel"><input id="none" type="checkbox">没有相关条目</label>
+  <div class="row">
+    <button id="prev">上一题</button>
+    <button class="primary" id="next">确认并继续</button>
+  </div>
+  <nav aria-label="题号"></nav>
+  <p class="hint">蓝色下划线表示已确认。合成问题仅供检索评测。页面离线运行，关闭前请下载进度。两位标注人独立作答。</p>
+</aside>
+<section aria-label="候选知识">
+  <div class="tools">
+    <input id="search" type="search" aria-label="筛选候选" placeholder="按标题、正文或 ID 筛选">
+    <label class="row"><input id="only" type="checkbox">只看已选</label>
+    <span id="count" role="status"></span>
+  </div>
+  <article></article>
+</section>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const $ = id => document.getElementById(id)
+const {worksheet:{prompts,documents},blank} = JSON.parse($('data').textContent)
+const fresh = () => ({selected:[],none:false,done:false})
+let items = prompts.map(fresh), index = 0, dirty = false
+const current = () => items[index]
+function changed() {
+  dirty = true
+  $('message').textContent = ''
+}
+function progress() {
+  const finished = items.filter(item => item.done).length
+  $('progress').textContent = '已确认 ' + finished + ' / ' + items.length
+  $('save').textContent = finished === items.length ? '导出标注' : '保存进度'
+  document.querySelector('nav').replaceChildren(...prompts.map(({question},i) => {
+    const button = document.createElement('button')
+    button.textContent = question.id.slice(1)
+    button.className = items[i].done ? 'done' : ''
+    button.setAttribute('aria-label',question.id + (items[i].done ? ' 已确认' : ' 未确认'))
+    if(i === index) button.setAttribute('aria-current','step')
+    button.onclick = () => show(i)
+    return button
+  }))
+}
+function counts() {
+  const count = document.querySelectorAll('article label').length
+  $('count').textContent = '显示 ' + count + ' / ' + prompts[index].eligible.length + ' · 已选 ' + current().selected.length
+  $('next').disabled = !current().none && !current().selected.length
+  $('none').disabled = current().selected.length > 0
+}
+function render() {
+  const term = $('search').value.trim().toLowerCase()
+  const item = current()
+  const list = document.querySelector('article')
+  list.replaceChildren()
+  for(const doc of documents) {
+    if(!prompts[index].eligible.includes(doc.id) || ($('only').checked && !item.selected.includes(doc.id))) continue
+    if(![doc.title,doc.id,doc.content].some(s => s.toLowerCase().includes(term))) continue
+    const label = document.createElement('label')
+    const box = document.createElement('input')
+    box.type = 'checkbox'
+    box.checked = item.selected.includes(doc.id)
+    box.disabled = item.none
+    box.onchange = () => {
+      changed()
+      item.done = false
+      if(box.checked) item.selected.push(doc.id)
+      else item.selected = item.selected.filter(id => id !== doc.id)
+      if($('only').checked) label.remove()
+      progress()
+      counts()
+    }
+    const body = document.createElement('span')
+    const title = document.createElement('strong')
+    const id = document.createElement('small')
+    title.textContent = doc.title
+    id.textContent = doc.id
+    body.append(title,doc.content,document.createElement('br'),id)
+    label.append(box,body)
+    list.append(label)
+  }
+  if(!list.children.length) list.textContent = '没有符合筛选条件的条目。'
+  counts()
+}
+function show(i) {
+  index = i
+  const {question,filters} = prompts[i]
+  $('number').textContent = question.id
+  $('question').textContent = question.query
+  const scenes = {dormitory:'宿舍',library:'图书馆',classroom:'教室',commute:'通勤'}
+  $('filters').textContent = [scenes[filters.scene],filters.timeLimit && '最多 ' + filters.timeLimit + ' 分钟',
+    filters.cognitiveLoad && '极低负荷'].filter(Boolean).join(' / ') || '未限定场景、时长或负荷'
+  $('none').checked = current().none
+  $('only').checked = false
+  $('search').value = ''
+  $('prev').disabled = i === 0
+  progress()
+  render()
+  document.querySelector('section').scrollTop = 0
+  document.querySelector('aside').scrollTop = 0
+  window.scrollTo(0,0)
+}
+$('search').oninput = $('only').onchange = () => {render(); document.querySelector('section').scrollTop = 0}
+$('none').onchange = () => {
+  changed()
+  current().none = $('none').checked
+  current().done = false
+  render()
+  progress()
+}
+$('prev').onclick = () => show(index-1)
+$('next').onclick = () => {
+  changed()
+  current().done = true
+  const next = items.findIndex((item,i) => i > index && !item.done)
+  const remaining = next < 0 ? items.findIndex(item => !item.done) : next
+  if(remaining >= 0) show(remaining)
+  else {
+    progress()
+    $('message').textContent = '全部问题已确认。请填写标注人代号并导出标注。'
+    $('save').focus()
+  }
+}
+$('slot').onchange = $('reviewer').oninput = changed
+$('save').onclick = () => {
+  const slot = $('slot').value
+  const reviewer = $('reviewer').value.trim()
+  const complete = items.every(item => item.done)
+  if(complete && !reviewer) {
+    $('message').textContent = '请先填写标注人代号。'
+    $('reviewer').focus()
+    return
+  }
+  const now = new Date()
+  const date = new Date(now.getTime() - now.getTimezoneOffset()*60000).toISOString().slice(0,10)
+  const data = complete ? {...blank,reviewer,date,labels:blank.labels.map((l,i) => ({...l,relevant:items[i].selected}))}
+                        : {version:blank.version,reviewer,slot,items}
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}))
+  link.download = complete ? slot+'.json' : slot+'-draft.json'
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href),10000)
+  dirty = false
+  $('message').textContent = '已请求下载 ' + link.download + '。关闭前请确认文件已保存。'
+}
+$('resume').onclick = () => $('file').click()
+$('file').onchange = async () => {
+  const file = $('file').files[0]
+  $('file').value = ''
+  if(!file || (dirty && !confirm('导入会覆盖当前进度。继续吗？'))) return
+  try {
+    const data = JSON.parse(await file.text())
+    if(data.version !== blank.version || typeof data.reviewer !== 'string') throw Error()
+    const draft = data.items ?? data.labels.map((label,i) => {
+      if(label.id !== prompts[i].question.id) throw Error()
+      return {selected:label.relevant,none:label.relevant.length===0,done:true}
+    })
+    if(!Array.isArray(draft) || draft.length !== prompts.length || draft.some((item,i) =>
+      typeof item.done !== 'boolean' || typeof item.none !== 'boolean' || !Array.isArray(item.selected)
+      || new Set(item.selected).size !== item.selected.length || item.selected.some(id=>!prompts[i].eligible.includes(id))
+      || (item.none && item.selected.length) || (item.done && !item.none && !item.selected.length))) throw Error()
+    items = draft
+    $('reviewer').value = data.reviewer
+    $('slot').value = data.slot === 'b' || (!data.slot && file.name === 'b.json') ? 'b' : 'a'
+    show(Math.max(0,items.findIndex(item=>!item.done)))
+    dirty = false
+    $('message').textContent = '进度已恢复，请核对标注人和组别。'
+  } catch {
+    $('message').textContent = '无法导入，请检查文件格式和题目版本。原有进度已保留。'
+  }
+}
+window.onbeforeunload = event => {if(dirty){event.preventDefault(); event.returnValue = true}}
+show(0)
+</script>
+</html>

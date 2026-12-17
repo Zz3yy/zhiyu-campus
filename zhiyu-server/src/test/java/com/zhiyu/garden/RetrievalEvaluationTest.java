@@ -1,0 +1,199 @@
+package com.zhiyu.garden;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** Offline, synthetic retrieval fixtures. No cloud model, database, or live garden data. */
+class RetrievalEvaluationTest {
+    private static final ObjectMapper JSON = new ObjectMapper()
+        .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final Path OUTPUT = Path.of("target", "rag");
+    private static final List<GardenChatController.Message> HISTORY =
+        List.of(new GardenChatController.Message("user", "我想开始复习"));
+
+    record Question(String id, String query) {}
+    record Prompt(Question question, KnowledgeBase.Filters filters, List<String> eligible) {}
+    record Document(String id, String title, String content, String hash) {}
+    record Worksheet(List<Prompt> prompts, List<Document> documents) {}
+    record Label(String id, List<String> relevant, String reason) {}
+    record Sheet(String version, String reviewer, String date, List<Label> labels) {}
+    record Metrics(double recall1, double recall3, double mrr3, double ndcg3) {}
+    record Row(String id, List<String> retrieved, Set<String> relevant, Metrics scores) {}
+    record Report(int total, int scored, int relevantPairs, int emptyResults, int disagreements,
+                  Metrics macro, List<Row> rows) {}
+
+    @Test void runOfflineEvaluation() throws Exception {
+        var provider = new DefaultListableBeanFactory().getBeanProvider(JdbcTemplate.class);
+        var kb = new KnowledgeBase(provider, JSON);
+        var approved = kb.catalog().stream().filter(c -> "APPROVED".equals(c.reviewStatus()))
+            .map(KnowledgeBase.Citation::id).collect(Collectors.toSet());
+        assertFalse(approved.isEmpty());
+        var docs = kb.reviewQueue().stream().filter(d -> approved.contains(d.id()))
+            .sorted(Comparator.comparing(KnowledgeBase.Document::id)).toList();
+        List<Prompt> prompts = new ArrayList<>();
+        Map<String, List<String>> ranks = new LinkedHashMap<>();
+        Set<String> seen = new HashSet<>();
+        for (String line : Files.readAllLines(Path.of("src/test/resources/rag/questions.jsonl"))) {
+            var q = JSON.readValue(line, Question.class);
+            assertTrue(q.id().matches("Q[0-9]+") && !q.query().isBlank() && seen.add(q.query()), q.id());
+            var filters = KnowledgeBase.userFilters(HISTORY, q.query());
+            var allowed = StudyAgentPolicy.searchCandidates(q.query(), HISTORY, List.of(), 3).stream()
+                .map(ActivityCatalog.Activity::id).collect(Collectors.toSet());
+            var eligible = docs.stream().filter(filters::accepts)
+                .filter(d -> d.activityId().isEmpty() || allowed.contains(d.activityId()))
+                .map(KnowledgeBase.Document::id).toList();
+            prompts.add(new Prompt(q, filters, eligible));
+            var result = kb.search(GardenChatController.sanitize(q.query()), allowed, filters);
+            assertEquals("memory-hybrid", result.mode());
+            assertTrue(Set.of("MATCHED", "NO_MATCH").contains(result.status()), q.id());
+            var ids = result.citations().stream().map(KnowledgeBase.Citation::id).toList();
+            assertTrue(eligible.containsAll(ids) && ids.size() <= 3 && new HashSet<>(ids).size() == ids.size(), q.id());
+            assertNull(ranks.put(q.id(), ids), "Duplicate question ID");
+        }
+        assertEquals(32, prompts.size());
+        var worksheet = new Worksheet(prompts, docs.stream()
+            .map(d -> new Document(d.id(), d.title(), d.content(), d.contentHash())).toList());
+        String version = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(worksheet)));
+        Files.createDirectories(OUTPUT);
+        var writer = JSON.writerWithDefaultPrettyPrinter();
+        writer.writeValue(OUTPUT.resolve("worksheet.json").toFile(), worksheet);
+        var blank = new Sheet(version, "", "", ranks.keySet().stream().map(id -> new Label(id, null, "")).toList());
+        writer.writeValue(OUTPUT.resolve("blank.json").toFile(), blank);
+        String template = Files.readString(Path.of("src/test/resources/rag/review.html"));
+        String data = JSON.writeValueAsString(Map.of("worksheet", worksheet, "blank", blank));
+        Files.writeString(OUTPUT.resolve("review.html"), template.replace("__DATA__", data.replace("<", "\\u003c")));
+        String directory = System.getProperty("rag.labels");
+        if (directory == null) {
+            System.out.printf("RAG dry run: queries=%d approved=%d empty=%d. No labels, no quality metrics.%n",
+                ranks.size(), docs.size(), ranks.values().stream().filter(List::isEmpty).count());
+            return;
+        }
+        Path dir = Path.of(directory);
+        var a = JSON.readValue(dir.resolve("a.json").toFile(), Sheet.class);
+        var b = JSON.readValue(dir.resolve("b.json").toFile(), Sheet.class);
+        var file = dir.resolve("resolution.json");
+        var resolution = Files.exists(file) ? JSON.readValue(file.toFile(), Sheet.class) : null;
+        var report = evaluate(version, prompts, ranks, a, b, resolution);
+        var output = OUTPUT.resolve("report-" + version + ".json");
+        writer.writeValue(output.toFile(), report);
+        System.out.println("RAG report: " + output + " " + report.macro());
+    }
+
+    private static Map<String, Label> validate(Sheet sheet, String version, Map<String, List<String>> eligible) {
+        assertEquals(version, sheet.version(), "Worksheet changed. Review labels again.");
+        assertFalse(sheet.reviewer().isBlank(), "Missing reviewer");
+        assertFalse(LocalDate.parse(sheet.date()).isAfter(LocalDate.now()), "Future review date");
+        Map<String, Label> byId = new HashMap<>();
+        for (Label label : sheet.labels()) {
+            String id = label.id();
+            assertTrue(eligible.containsKey(id), "Unexpected question: " + id);
+            assertNull(byId.put(id, label), "Repeated question: " + id);
+            assertNotNull(label.relevant(), "Unreviewed question: " + id);
+            assertEquals(label.relevant().size(), new HashSet<>(label.relevant()).size(), "Repeated document: " + id);
+            assertTrue(eligible.get(id).containsAll(label.relevant()), "Ineligible document: " + id);
+        }
+        assertEquals(eligible.keySet(), byId.keySet(), "Incomplete review");
+        return byId;
+    }
+
+    private static Report evaluate(String version, List<Prompt> prompts, Map<String, List<String>> ranks,
+                                   Sheet first, Sheet second, Sheet resolution) {
+        assertFalse(first.reviewer().strip().equalsIgnoreCase(second.reviewer().strip()), "Two reviewers required");
+        Map<String, List<String>> eligible = new LinkedHashMap<>();
+        prompts.forEach(p -> eligible.put(p.question().id(), p.eligible()));
+        var a = validate(first, version, eligible);
+        var b = validate(second, version, eligible);
+        Map<String, List<String>> conflicts = new LinkedHashMap<>();
+        eligible.forEach((id, ids) -> {
+            if (!Set.copyOf(a.get(id).relevant()).equals(Set.copyOf(b.get(id).relevant()))) conflicts.put(id, ids);
+        });
+        if (!conflicts.isEmpty()) assertNotNull(resolution, "Resolve disagreements: " + conflicts.keySet());
+        Map<String, Label> decisions = resolution == null ? Map.of() : validate(resolution, version, conflicts);
+        List<Row> rows = new ArrayList<>();
+        for (String id : eligible.keySet()) {
+            Label label = decisions.getOrDefault(id, a.get(id));
+            if (decisions.containsKey(id)) assertFalse(label.reason().isBlank(), "Missing resolution reason: " + id);
+            Set<String> gold = new TreeSet<>(label.relevant());
+            var retrieved = ranks.get(id);
+            rows.add(new Row(id, retrieved, gold, gold.isEmpty() ? null : score(retrieved, gold)));
+        }
+        List<Metrics> valid = rows.stream().map(Row::scores).filter(Objects::nonNull).toList();
+        assertFalse(valid.isEmpty(), "No questions with relevant documents");
+        var macro = new Metrics(valid.stream().mapToDouble(Metrics::recall1).average().orElseThrow(),
+            valid.stream().mapToDouble(Metrics::recall3).average().orElseThrow(),
+            valid.stream().mapToDouble(Metrics::mrr3).average().orElseThrow(),
+            valid.stream().mapToDouble(Metrics::ndcg3).average().orElseThrow());
+        return new Report(rows.size(), valid.size(), rows.stream().mapToInt(r -> r.relevant().size()).sum(),
+            (int) rows.stream().filter(r -> r.retrieved().isEmpty()).count(), conflicts.size(), macro, rows);
+    }
+
+    private static Metrics score(List<String> retrieved, Set<String> relevant) {
+        double hits = 0, reciprocal = 0, dcg = 0, ideal = 0;
+        for (int i = 0; i < 3; i++) {
+            double weight = Math.log(2) / Math.log(i + 2);
+            if (i < relevant.size()) ideal += weight;
+            if (i < retrieved.size() && relevant.contains(retrieved.get(i))) {
+                hits++;
+                if (reciprocal == 0) reciprocal = 1.0 / (i + 1);
+                dcg += weight;
+            }
+        }
+        double first = reciprocal == 1 ? 1.0 / relevant.size() : 0;
+        return new Metrics(first, hits / relevant.size(), reciprocal, dcg / ideal);
+    }
+
+    @Test void scoresUseAllRelevantDocumentsAndStopAtThree() {
+        var result = score(List.of("x", "a", "b", "c"), Set.of("a", "b", "c", "d"));
+        assertEquals(0, result.recall1());
+        assertEquals(0.5, result.recall3());
+        assertEquals(0.5, result.mrr3());
+        assertEquals((0.6309297536 + 0.5) / (1 + 0.6309297536 + 0.5), result.ndcg3(), 1e-9);
+        assertEquals(new Metrics(0, 0, 0, 0), score(List.of(), Set.of("d")));
+        assertEquals(new Metrics(0.5, 1, 1, 1), score(List.of("a", "b"), Set.of("a", "b")));
+    }
+
+    @Test void independentReviewsRequireCompleteConsistentLabelsAndReasonedDecisions() {
+        var prompts = List.of(new Prompt(new Question("1", "one"), KnowledgeBase.Filters.none(), List.of("x", "y")),
+            new Prompt(new Question("2", "two"), KnowledgeBase.Filters.none(), List.of("x")),
+            new Prompt(new Question("3", "three"), KnowledgeBase.Filters.none(), List.of("x")));
+        Map<String, List<String>> ranks = Map.of("1", List.of("x"), "2", List.of(), "3", List.of("x"));
+        var x = new Label("1", List.of("x"), "");
+        var y = new Label("1", List.of("y"), "");
+        var miss = new Label("2", List.of("x"), "");
+        var none = new Label("3", List.of(), "");
+        var a = fixture("A", x, miss, none);
+        var b = fixture("B", y, miss, none);
+        assertThrows(AssertionError.class, () -> evaluate("v", prompts, ranks, a, a, null));
+        assertThrows(AssertionError.class, () -> evaluate("v", prompts, ranks, a, b, null));
+        assertThrows(AssertionError.class, () -> evaluate("v", prompts, ranks, a, b, fixture("A", x)));
+        assertThrows(AssertionError.class, () -> evaluate("changed", prompts, ranks, a, b, null));
+        assertThrows(AssertionError.class, () -> evaluate("v", prompts, ranks, a, fixture("B", x, miss), null));
+        for (Label invalid : List.of(new Label("1", null, ""), new Label("1", List.of("z"), ""),
+                new Label("1", List.of("x", "x"), ""), miss)) {
+            assertThrows(AssertionError.class, () -> evaluate("v", prompts, ranks, a, fixture("B", invalid, miss, none), null));
+        }
+        var report = evaluate("v", prompts, ranks, a, b, fixture("A", new Label("1", List.of("x"), "fixture")));
+        assertEquals(3, report.total());
+        assertEquals(2, report.scored());
+        assertEquals(2, report.relevantPairs());
+        assertEquals(1, report.disagreements());
+        assertEquals(1, report.emptyResults());
+        assertEquals(new Metrics(.5, .5, .5, .5), report.macro());
+    }
+
+    private static Sheet fixture(String reviewer, Label... labels) {
+        return new Sheet("v", reviewer, "2025-01-01", List.of(labels));
+    }
+}
