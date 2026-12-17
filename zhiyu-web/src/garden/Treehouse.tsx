@@ -92,13 +92,21 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:
     finally {addLock.current=false;if(alive.current)setAdding(false)}
   }
   const [draft,setDraft]=useState(''); const [messages,setMessages]=useState<Message[]>([])
-  const [configured,setConfigured]=useState(false); const [missingConfig,setMissingConfig]=useState<string[]>([]); const [cloud,setCloud]=useState(false); const [context,setContext]=useState(false)
+  const [configured,setConfigured]=useState(false); const [cloud,setCloud]=useState(false); const [context,setContext]=useState(false)
   const [shareFeedback,setShareFeedback]=useState(false); const [safetyPaused,setSafetyPaused]=useState(false)
   const [pending,setPending]=useState(false); const [typing,setTyping]=useState(false); const [visibleLength,setVisibleLength]=useState(0); const [error,setError]=useState(''); const [statusKnown,setStatusKnown]=useState(false)
   const [streamText,setStreamText]=useState(''); const [streamStatus,setStreamStatus]=useState('')
   const [imageBusy,setImageBusy]=useState(false); const imageLock=useRef(false)
   const lock=useRef(false); const alive=useRef(true); const bottom=useRef<HTMLDivElement>(null)
-  useEffect(()=>{ alive.current=true; request<{configured:boolean;missingConfig?:string[]}>('/chat/status').then(status=>{if(alive.current){setConfigured(status.configured);setMissingConfig(status.missingConfig??[]);setStatusKnown(true)}}).catch(()=>{if(alive.current)setError('暂时无法获取豆包状态，请稍后重新打开树屋。')});return()=>{alive.current=false} },[])
+  useEffect(()=>{
+    alive.current=true
+    request<{configured:boolean}>('/chat/status').then(status=>{
+      if(alive.current)setConfigured(status.configured)
+    }).catch(()=>{
+      if(alive.current)setError('暂时无法获取豆包状态，仍可使用本地引导。')
+    }).finally(()=>{if(alive.current)setStatusKnown(true)})
+    return()=>{alive.current=false}
+  },[])
   useEffect(()=>{bottom.current?.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'nearest'})},[messages,pending])
   useEffect(()=>{const last=messages[messages.length-1];if(last?.role==='assistant')setVisibleLength(last.text.length)},[messages])
   async function send(text:string,fromDraft=false) {
@@ -116,7 +124,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd}:{garden:
     } catch(e) {if(alive.current){setMessages(previous=>previous[previous.length-1]?.role==='user'?previous.slice(0,-1):previous);setError((e as Error).message)}}
     finally{lock.current=false;if(alive.current){setPending(false);setStreamText('');setStreamStatus('')}}
   }
-  return <section className="treehouse"><header><div><Leaf size={20}/><h2>树屋倾诉</h2></div><span>{!statusKnown?'正在检查服务':configured?(cloud?'豆包 · 复习启动助手':'自助引导 · 可启用豆包'):`豆包待配置${missingConfig.length?`：${missingConfig.join('、')}`:''}`}</span></header>
+  return <section className="treehouse"><header><div><Leaf size={20}/><h2>树屋倾诉</h2></div><span>{!statusKnown?'正在检查服务':configured?(cloud?'豆包 · 复习启动助手':'自助引导 · 可启用豆包'):'本地引导 · 未启用豆包'}</span></header>
     <div className="chat-consent"><label className="consent"><input type="checkbox" disabled={!configured||pending||imageBusy} checked={cloud} onChange={e=>{setCloud(e.target.checked);setContext(false);setShareFeedback(false);setMessages([]);setDraft('');setFeedback('')}}/>使用豆包：同意将当前消息及本次对话发送给火山引擎方舟。</label><label className="consent"><input type="checkbox" disabled={!cloud||pending||imageBusy} checked={context} onChange={e=>{setContext(e.target.checked);setMessages([]);setDraft('');setFeedback('')}}/>同时提供最近三天的情绪诱因与未完成任务，帮助知知理解我。</label><label className="consent"><input type="checkbox" disabled={!cloud||pending||imageBusy} checked={shareFeedback} onChange={e=>{setShareFeedback(e.target.checked);setMessages([]);setDraft('');setFeedback('')}}/>允许使用近期行动反馈：将近七天最多 8 条复习行动的类型、完成/跳过、难度反馈与帮助评分发送给豆包。不含植物笔记和自定义任务。</label><p>切换选项会清空本页对话。关闭后不再发送新内容，不能撤回此前已发送的数据。服务商留存以你的方舟服务条款为准。本地引导也会参考这些复习行动反馈，但不外发。</p></div>
     <div className="treehouse-target">{target?<><label htmlFor="treehouse-plant">推荐行动关联的植物</label><select id="treehouse-plant" value={target.id} disabled={pending||busy||adding} onChange={e=>selectPlant(e.target.value)}>{[...garden.entries].reverse().map(entry=><option key={entry.id} value={entry.id}>{plantInfo(entry.plant).name} · {entry.date} · {entry.note.slice(0,30)||'这份感受'}</option>)}</select><p className="muted-copy">完成行动后，这株植物会成长；跳过不会扣减成长。此选择只用于关联任务。</p></>:<p className="muted-copy">还没有情绪植物。推荐行动会独立加入任务簿；播种后，可以为植物添加行动。</p>}</div>
     {feedback&&<p className="form-feedback" role="status">{feedback}</p>}
