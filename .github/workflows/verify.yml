@@ -1,0 +1,63 @@
+name: Verify garden
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TZ: Asia/Shanghai
+      VITE_ENABLE_IMAGE_INPUT: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: zhiyu-server/pom.xml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check the reviewed knowledge manifest
+        run: python3 scripts/knowledge-review.py
+      - name: Test and package the server with a disposable pgvector database
+        shell: bash
+        run: |
+          set -euo pipefail
+          db=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg16)
+          trap 'docker stop "$db" >/dev/null' EXIT
+          port=$(docker port "$db" 5432/tcp | cut -d: -f2)
+          for attempt in {1..30}; do
+            docker exec "$db" pg_isready -h 127.0.0.1 -U postgres && break
+            sleep 2
+          done
+          docker exec "$db" pg_isready -h 127.0.0.1 -U postgres
+          export ZHIYU_PGVECTOR_TEST_URL="jdbc:postgresql://127.0.0.1:$port/postgres"
+          mvn -B -ntp -f zhiyu-server/pom.xml package
+      - name: Install locked dependencies and build
+        run: |
+          npm install -g pnpm@12.11.2
+          pnpm --dir zhiyu-web install --frozen-lockfile
+          pnpm --dir zhiyu-web build
+      - name: Test the offline worksheet and memory garden in Chromium
+        env:
+          E2E_MANAGED: '1'
+        run: |
+          pnpm --dir zhiyu-web exec playwright install --with-deps chromium
+          node zhiyu-web/scripts/check-rag-review.mjs
+          pnpm --dir zhiyu-web exec playwright test --grep-invert image

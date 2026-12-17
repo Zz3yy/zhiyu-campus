@@ -3,7 +3,7 @@ import { chromium, expect } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 
 const url = new URL('../../zhiyu-server/target/rag/review.html', import.meta.url)
-const browser = await chromium.launch({ channel:'msedge' })
+const browser = await chromium.launch({ channel:process.platform === 'win32' ? 'msedge' : undefined })
 try {
   const page = await browser.newPage({ offline:true, viewport:{width:1366,height:850} })
   const errors = []

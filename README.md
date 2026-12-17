@@ -63,7 +63,7 @@ docs/              环境、开发、验收与参赛交付文档
 
 ## 快速启动：本地演示
 
-准备 Git、JDK 21、Maven 3.9+、Node.js 22.12+（建议 Node 24 LTS）、pnpm 12.4.2，并将命令加入 PATH，设置 `JAVA_HOME` 指向 JDK 21。当前锁文件使用 pnpm 12.4.2 验证。内存模式无需 Docker 或模型密钥。
+准备 Git、JDK 21、Maven 3.9+、Node.js 24 和 pnpm 12.11.2，并将命令加入 PATH，设置 `JAVA_HOME` 指向 JDK 21。内存模式无需 Docker 或模型密钥。
 
 ```sh
 git clone https://github.com/Zz3yy/zhiyu-campus.git
@@ -117,7 +117,7 @@ Windows PowerShell 中，可通过启动脚本为后端配置豆包：
 
 ## 验证
 
-本轮（2026-12-10）在本机运行 `mvn -f zhiyu-server/pom.xml -B -o test`：**78 项总计、77 项通过、1 项 PostgreSQL 专项因未配置隔离测试数据库而跳过**；`pnpm --dir zhiyu-web build` 的 TypeScript 检查及 Vite 构建通过，主 JavaScript 包 290.35 kB（gzip 92.76 kB）。独立内存后端的非图片 Playwright 回归 9/9 通过，图片用例因功能默认关闭而排除。知识审核脚本核验 150 个知识块和 150 项审核指纹。未运行真实豆包/图片模型调用或生产数据库测试。自动化模拟验证不代表真实模型质量。
+推送到 main、创建或更新拉取请求时，[GitHub Actions](https://github.com/Zz3yy/zhiyu-campus/actions/workflows/verify.yml) 会执行知识审核、后端打包、冻结锁文件安装、前端构建、离线标注页和非图片浏览器回归。[工作流](.github/workflows/verify.yml) 用一次性 pgvector 容器跑数据库专项，随后关闭容器。浏览器使用独立内存花园，不注入模型凭证。具体结果以该提交的运行记录为准。
 
 在仓库根目录运行：
 
@@ -127,10 +127,20 @@ pnpm --dir zhiyu-web build
 python scripts/knowledge-review.py
 ```
 
-后端测试采用内存存储及模拟模型供应商，不需要真实 API Key。E2E 需另行启动干净的内存后端（8080）和前端（5173），且本机安装 Microsoft Edge：
+本地可用 PowerShell 让 Playwright 自动启动并关闭前后端。请先完成依赖安装，确保 18541 和 5174 端口空闲。Windows 使用 Edge，其他平台先运行 `pnpm --dir zhiyu-web exec playwright install chromium`。不设置 `ZHIYU_PGVECTOR_TEST_URL` 时，本地跳过数据库专项。该变量只能指向独立的空测试库。
+
+```powershell
+mvn -f zhiyu-server/pom.xml -B package
+node zhiyu-web/scripts/check-rag-review.mjs
+$env:E2E_MANAGED='1'
+try { pnpm --dir zhiyu-web exec playwright test --grep-invert image }
+finally { Remove-Item Env:E2E_MANAGED }
+```
+
+也可自行启动独立内存后端（8080）和前端（5173）后运行以下命令。图片入口默认关闭，图片模拟测试不用于证明真实供应商已联调。
 
 ```sh
-pnpm --dir zhiyu-web test:e2e
+pnpm --dir zhiyu-web exec playwright test --grep-invert image
 ```
 
 本次仓库规范化的验证范围和结果见[验证记录](docs/仓库规范化验收-2026-10-27.md)。Agent 的交互验收步骤与历史结果见[闭环验收](docs/复习Agent闭环验收-2026-10-23.md)。自动测试不代表真实模型质量或临床效果。
@@ -149,6 +159,6 @@ pnpm --dir zhiyu-web test:e2e
 - [知愈校园开发文档](docs/知愈校园开发文档.md)
 - [开发、分支和提交约定](docs/开发流程.md)
 
-按日期命名的开发计划和验收文档是历史过程档案，记录其编写时的范围和测试结果；当前实现以代码和[2026-12-10 核验记录](docs/国赛核验与评测-2026-12-10.md)为准。参赛个人中心的截止时间、具体时刻和上传入口尚待队伍核实，不以旧文档日期代替通知。
+按日期命名的文档记录历史验收范围。当前实现请参照源码、[回归矩阵](docs/Agent回归矩阵.md)和对应提交的自动化检查。
 
 在线演示：<http://39.107.39.48>。本轮通过 HTTP 核验首页和 `/api/health` 均返回 200；这是一次网络检查，不是端到端业务验收或评审期间可用性保证。当前地址为裸 IP HTTP。旧版 `X-User-Id` 接口默认关闭，不应在公开环境启用 `zhiyu.legacy-api.enabled=true`。
