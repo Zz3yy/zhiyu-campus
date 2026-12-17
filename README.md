@@ -87,6 +87,14 @@ pnpm --dir zhiyu-web dev --host 127.0.0.1
 
 ## 数据持久化与豆包
 
+Windows 本机体验可直接打开 [持久化版](http://127.0.0.1:8080/)。先按[本机启动说明](docs/豆包接入.md#本机持久化版)构建前后端，打开 Docker Desktop，然后运行以下命令。脚本会等待 PostgreSQL 和 Redis 就绪，同一个 Java 进程提供网页和 API。数据库端口仅绑定本机。
+
+```powershell
+pwsh -NoProfile -File .\scripts\preview-doubao.ps1 -Database
+```
+
+### 分开启动开发服务
+
 安装并启动 Docker 后，在根目录运行：
 
 ```sh

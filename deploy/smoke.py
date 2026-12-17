@@ -44,7 +44,7 @@ try:
         'cloudConsent': False, 'includeGardenContext': False, 'includeActionFeedback': False, 'history': []})
     assert 'text/event-stream' in headers['Content-Type']
     assert b'event:status' in raw and b'event:complete' in raw, 'SSE response incomplete'
-    print('PASS SSE through Nginx (local guidance, no cloud provider call)')
+    print('PASS SSE at the selected endpoint (local guidance, no cloud provider call)')
     if args.restart_service:
         subprocess.run(['systemctl', 'restart', 'zhiyu'], check=True)
         for _ in range(60):
