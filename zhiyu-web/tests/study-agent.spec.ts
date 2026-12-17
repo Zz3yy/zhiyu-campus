@@ -163,3 +163,38 @@ test('screenshot conversation changes suggestions after urgency and requests for
     await page.screenshot({path:'test-results/study-conversation-mobile.png',fullPage:true})
   } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
 })
+
+test('a study suggestion stays with its original plant until the user requests another',async({page})=>{
+  const headers=await enter(page)
+  const read=async()=> (await (await page.request.get(base,{headers})).json()).data.garden
+  try {
+    for(const requestId of ['first','second']){
+      const data={requestId,plant:'mimosa',intensity:3,note:'合成测试 '+requestId,timezone:'Asia/Shanghai'}
+      expect((await page.request.post(base+'/entries',{headers,data})).ok()).toBeTruthy()
+    }
+    const [first,second]=(await read()).entries
+    await page.reload()
+    await openChat(page)
+    const plant=page.getByLabel('推荐行动关联的植物')
+    const add=page.getByRole('button',{name:/加入任务簿：/})
+    await expect(plant).toHaveValue(second.id)
+    await send(page,'复习资料太多')
+    await send(page,'不知道从哪里开始')
+    await expect(add).toBeEnabled()
+    await plant.selectOption(first.id)
+    await expect(add).toHaveCount(0)
+    await expect(page.getByText(/这条建议关联的是另一株植物/)).toBeVisible()
+    expect((await read()).tasks).toHaveLength(0)
+    await page.getByRole('button',{name:'切回原来的植物'}).click()
+    await expect(plant).toHaveValue(second.id)
+    await expect(add).toBeEnabled()
+    await add.click()
+    await expect(page.getByRole('button',{name:'已加入',exact:true})).toBeDisabled()
+    await plant.selectOption(first.id)
+    await expect(add).toHaveCount(0)
+    await send(page,'能换一种方法吗')
+    await add.click()
+    await expect(page.getByRole('button',{name:'已加入',exact:true})).toBeDisabled()
+    expect((await read()).tasks.map((task:{entryId:string})=>task.entryId)).toEqual([second.id,first.id])
+  } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
+})

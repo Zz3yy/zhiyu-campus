@@ -5,6 +5,8 @@ import com.sun.net.httpserver.HttpServer;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
+import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -152,8 +154,36 @@ class StudyAgentToolIntegrationTest {
         var recommendation = chat.chat(auth, new GardenChatController.Input("不知道从哪里开始", false, false, false,
             List.of(new GardenChatController.Message("user", "资料太多")), entry)).data();
         assertNotNull(recommendation.confirmationToken());
+        String other = garden.seed(auth, new GardenController.Seed("other", "mimosa", 2, "合成测试", "Asia/Shanghai"))
+            .data().entries.getLast().id;
+        String activity = recommendation.activities().getFirst().id();
+        String token = recommendation.confirmationToken();
+        assertThrows(ResponseStatusException.class, () -> chat.createTask(auth,
+            new GardenChatController.CreateTaskInput(activity, other, token)));
+        assertThrows(ResponseStatusException.class, () -> chat.createTask(auth,
+            new GardenChatController.CreateTaskInput(activity, null, token)));
+        assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
         var result = chat.createTask(auth, new GardenChatController.CreateTaskInput(
             recommendation.activities().getFirst().id(), entry, recommendation.confirmationToken())).data();
         assertEquals(entry, result.tasks.getFirst().entryId);
+    }
+
+    @Test void expiredConfirmationDoesNotCreateATaskAtTheTenMinuteBoundary() throws Exception {
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var repository = new MemoryGardenRepository(mapper);
+        Clock clock = org.mockito.Mockito.mock(Clock.class);
+        Instant start = Instant.parse("2026-01-01T08:00:00Z");
+        org.mockito.Mockito.when(clock.instant()).thenReturn(start);
+        var garden = new GardenController(repository, true, Clock.systemUTC());
+        var chat = new GardenChatController(repository, new DoubaoClient(mapper, "", "", "https://example.invalid"), mapper, clock);
+        String auth = "Bearer " + garden.session(new GardenController.Consent(true)).data().token();
+        var reply = chat.chat(auth, new GardenChatController.Input("不知道从哪里开始", false, false,
+            List.of(new GardenChatController.Message("user", "资料太多")))).data();
+        assertNotNull(reply.confirmationToken());
+        var input = new GardenChatController.CreateTaskInput(reply.activities().getFirst().id(), null, reply.confirmationToken());
+        org.mockito.Mockito.when(clock.instant()).thenReturn(start.plusSeconds(600));
+        var error = assertThrows(ResponseStatusException.class, () -> chat.createTask(auth, input));
+        assertEquals("行动确认已失效，请重新获取建议", error.getReason());
+        assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
     }
 }
