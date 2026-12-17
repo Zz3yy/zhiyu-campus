@@ -1,0 +1,79 @@
+/* The plant strip and daily journal share the same seven dates. */
+.home-journal,.report-journal {
+  display:grid;
+  grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);
+  align-items:start;
+  gap:clamp(18px,2.5vw,36px);
+  margin:26px 0;
+}
+.home-journal h2,.daily-journal h3,.report-trend h3 {font-size:18px;font-weight:550;margin:0}
+.home-journal .section-title {margin-bottom:10px}
+.home-start,.home-tasks button {
+  display:flex;align-items:center;gap:14px;width:100%;
+  text-align:left;padding:13px 18px;
+  border-radius:18px;border:1px solid #cddbc1;
+  background:linear-gradient(105deg,#e2ecd9,#eff3e5);
+  color:#34533d;
+}
+.home-start {min-height:110px}
+.home-start .keeper {width:70px;flex-shrink:0}
+.home-tasks {display:grid;gap:7px}
+.home-tasks button {background:var(--paper);padding-block:11px}
+.home-start>svg:last-child,.home-tasks button>svg:last-child {margin-left:auto;flex:none}
+.home-start strong,.home-tasks strong {font-size:14px;font-weight:550;overflow-wrap:anywhere}
+.home-start small,.home-tasks small {display:block;font-size:12px;color:#536746;line-height:1.65;margin-top:5px}
+.week-preview {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.week-preview button {
+  height:110px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+  padding:11px 0;border-radius:22px;border:1px solid #d9e1d1;background:var(--paper);
+  font-size:11px;color:#51674d;
+}
+.week-preview button[aria-current],.daily-journal .garden-day.selected {background:#405f45;color:#fafbf4;border-color:#405f45}
+.week-preview b,.daily-journal b {font:18px Georgia,serif}
+.week-preview .plant-art {width:100%;max-width:42px;max-height:47px}
+.week-preview i {height:5px;width:5px;border-radius:50%;background:currentColor;opacity:.38}
+.scene-treehouse {gap:5px;min-height:42px;font-size:13px;font-weight:550;padding:8px 13px;border-radius:24px}
+.report-journal {align-items:stretch}
+.report-journal .report-trend,.daily-journal {min-width:0;margin:0;padding:20px;background:var(--paper);border:1px solid var(--line);border-radius:20px}
+.report-journal .muted-copy {font-size:12px;line-height:1.7;margin:7px 0 0}
+.report-journal .intensity-chart {max-height:300px}
+.report-journal .intensity-chart text {fill:#51674d;font-size:12px}
+.daily-journal .garden-day {display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 0}
+.daily-journal .garden-day span {font-size:11px;color:inherit}
+.daily-mark {height:16px;line-height:16px}
+.day-detail>div:first-child {flex-wrap:wrap;gap:5px 12px}
+.day-detail-entries {max-height:305px;overflow:auto;padding:4px}
+.day-detail-entries button,.day-outcome {overflow-wrap:anywhere}
+.day-outcome {display:flex;flex-direction:column;padding:10px 12px;border-top:1px solid #d1dfc8;gap:4px}
+.day-outcome:first-child {border:0}
+.day-outcome strong,.day-detail-entries strong {font-size:13px;font-weight:550;line-height:1.5}
+.day-outcome small,.day-detail-entries small,.day-detail>div:first-child span {font-size:12px;color:#526749;line-height:1.6}
+@media(hover:hover) {
+  .home-start:hover,.home-tasks button:hover,.week-preview button:hover {border-color:#68896b;box-shadow:0 5px 18px #34523710}
+}
+@media(max-width:1120px) {
+  .report-journal,.home-journal {grid-template-columns:minmax(0,1fr)}
+  .week-preview button {border-radius:16px}
+}
+@media(max-width:520px) {
+  .g-footer {flex-wrap:wrap;margin-top:26px;gap:3px}
+  .g-footer button {white-space:nowrap}
+  .distribution>div {display:grid;grid-template-columns:42px 1fr;align-items:center;text-align:left;gap:3px}
+  .distribution-plot {grid-row:span 2;height:54px;border:0;margin:0;background:none}
+  .distribution-plot>.plant-art {height:54px;width:42px}
+  .distribution-plot>.plant-art:nth-child(n+2) {display:none}
+  .distribution .plant-share {grid-column:1/-1}
+  .distribution span {margin:0}
+  .home-journal,.report-journal {gap:16px;margin-top:16px}
+  .home-journal .section-title .g-text {font-size:12px}
+  .scene-treehouse {right:4%;padding:8px 10px;gap:3px;font-size:12px}
+  .home-start {padding:12px;gap:10px;min-height:90px}
+  .home-start .keeper {width:56px}
+  .week-preview button {height:94px}
+  .week-preview .plant-art {max-height:36px}
+  .report-journal .report-trend,.daily-journal {padding:16px 11px}
+  .daily-journal .day-detail {padding:12px 8px}
+  .daily-journal .garden-day span {font-size:10px}
+  .daily-journal .day-detail-entries {max-height:none}
+  .report-journal .intensity-chart text {font-size:15px}
+}
