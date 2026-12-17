@@ -33,6 +33,9 @@ class RetrievalEvaluationTest {
     record Row(String id, List<String> retrieved, Set<String> relevant, Metrics scores) {}
     record Report(int total, int scored, int relevantPairs, int emptyResults, int disagreements,
                   Metrics macro, List<Row> rows) {}
+    enum Outcome { NO_REFERENCE, HIT, NO_LEXICAL_OVERLAP, OUTSIDE_TOP_THREE }
+    record Diagnosis(String id, Outcome outcome, int relevant, int lexicalMatches, int hits) {}
+    record Diagnostics(String version, List<Diagnosis> rows) {}
 
     @Test void runOfflineEvaluation() throws Exception {
         var provider = new DefaultListableBeanFactory().getBeanProvider(JdbcTemplate.class);
@@ -86,9 +89,35 @@ class RetrievalEvaluationTest {
         var file = dir.resolve("resolution.json");
         var resolution = Files.exists(file) ? JSON.readValue(file.toFile(), Sheet.class) : null;
         var report = evaluate(version, prompts, ranks, a, b, resolution);
+        var promptsById = prompts.stream().collect(Collectors.toMap(p -> p.question().id(), p -> p));
+        var diagnostics = new Diagnostics(version, report.rows().stream()
+            .map(row -> diagnose(row, promptsById.get(row.id()), docs)).toList());
         var output = OUTPUT.resolve("report-" + version + ".json");
+        var details = OUTPUT.resolve("diagnostics-" + version + ".json");
+        writer.writeValue(details.toFile(), diagnostics);
         writer.writeValue(output.toFile(), report);
+        System.out.println("RAG diagnostics: " + details);
         System.out.println("RAG report: " + output + " " + report.macro());
+    }
+
+    // Inspect only the approved, eligible pool. Labels never influence search or ranking.
+    private static Diagnosis diagnose(Row row, Prompt prompt, List<KnowledgeBase.Document> docs) {
+        var eligible = Set.copyOf(prompt.eligible());
+        var pool = docs.stream().filter(d -> eligible.contains(d.id())).toList();
+        var scores = KnowledgeBase.bm25(GardenChatController.sanitize(prompt.question().query()), pool);
+        var lexical = scores.entrySet().stream().filter(e -> e.getValue() > 0)
+            .map(Map.Entry::getKey).collect(Collectors.toSet());
+        return classify(row, lexical);
+    }
+
+    private static Diagnosis classify(Row row, Set<String> lexical) {
+        assertTrue(lexical.containsAll(row.retrieved()), "Check the lexical gate for " + row.id());
+        int matches = (int) row.relevant().stream().filter(lexical::contains).count();
+        int hits = (int) row.retrieved().stream().filter(row.relevant()::contains).count();
+        Outcome outcome = row.relevant().isEmpty() ? Outcome.NO_REFERENCE
+            : hits > 0 ? Outcome.HIT
+            : matches == 0 ? Outcome.NO_LEXICAL_OVERLAP : Outcome.OUTSIDE_TOP_THREE;
+        return new Diagnosis(row.id(), outcome, row.relevant().size(), matches, hits);
     }
 
     private static Map<String, Label> validate(Sheet sheet, String version, Map<String, List<String>> eligible) {
@@ -152,6 +181,17 @@ class RetrievalEvaluationTest {
         }
         double first = reciprocal == 1 ? 1.0 / relevant.size() : 0;
         return new Metrics(first, hits / relevant.size(), reciprocal, dcg / ideal);
+    }
+
+    @Test void diagnosticsSeparateUnscoredQuestionsFromLexicalAndRankingMisses() {
+        var lexical = Set.of("a", "b", "c", "d");
+        var top = List.of("a", "b", "c");
+        assertEquals(Outcome.NO_REFERENCE, classify(new Row("1", top, Set.of(), null), lexical).outcome());
+        assertEquals(new Diagnosis("2", Outcome.HIT, 3, 2, 1),
+            classify(new Row("2", top, Set.of("b", "d", "e"), null), lexical));
+        assertEquals(Outcome.NO_LEXICAL_OVERLAP, classify(new Row("3", top, Set.of("e"), null), lexical).outcome());
+        assertEquals(Outcome.OUTSIDE_TOP_THREE, classify(new Row("4", top, Set.of("d"), null), lexical).outcome());
+        assertThrows(AssertionError.class, () -> classify(new Row("5", top, Set.of("a"), null), Set.of("a")));
     }
 
     @Test void scoresUseAllRelevantDocumentsAndStopAtThree() {
