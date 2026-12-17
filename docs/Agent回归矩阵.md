@@ -25,6 +25,7 @@
 | 重复确认或到达有效期 | 重复点击只产生一项任务，满 600 秒时拒绝未使用的确认 | StudyAgentToolIntegrationTest.taskCreationIsASeparateConfirmationToolAndIsIdempotent、expiredConfirmationDoesNotCreateATaskAtTheTenMinuteBoundary |
 | 供应商返回异常 | 401、429 时保留阶段并说明降级 | StudyAgentIntegrationTest.failuresKeepThePhaseAndNeverClaimCloudSuccess |
 | 收到“太难”或“没有帮助” | 降低行动难度或避开已拒绝的行动 | StudyAgentPolicyTest.difficultActionsStepDownAndTheSmallestActionDoesNotLoop、unhelpfulActionsAndLowScoresAreNotRepeated |
+| 加入前请求更简单的建议 | 当前规则计划和工具候选都受难度限制，没有更轻的步骤时回到澄清 | StudyAgentPolicyTest.easierRequestConstrainsBothRecommendationAndSearchBeforeAnyTaskExists |
 
 ## 复核
 
@@ -54,6 +55,6 @@ $env:E2E_BASE_URL='http://127.0.0.1:5174'
 pnpm --dir zhiyu-web test:e2e -- --grep-invert image
 ```
 
-本次后端打包共 79 项，78 项通过，0 失败，1 项 PostgreSQL 专项因缺少隔离库跳过。前端类型检查与生产构建通过。统计是工程验证结果，不能据此推断真实模型表现、风险识别率或实际用户获益。
+加入离线检索评测和建议调整后，后端打包共 83 项，82 项通过，0 失败，1 项 PostgreSQL 专项因缺少隔离库跳过。前端类型检查与生产构建通过。统计是工程验证结果，不能据此推断真实模型表现、风险识别率或实际用户获益。
 
-Edge 非图片回归 10 项全部通过。[树屋复习用例](../zhiyu-web/tests/study-agent.spec.ts)用两株同类植物验证了切回、重新获取建议和两次独立确认后的任务归属。[普通练习用例](../zhiyu-web/tests/treehouse-growth.spec.ts)使用模拟回复，确认呼吸练习仍可分别加入不同植物。真实供应商、图片和真机未测。
+Edge 非图片回归 11 项全部通过。新增 360×640 用例先模拟断网，再请求降低难度，验证未发送的草稿保留且不随快捷请求发出。降到最小步骤后再次请求调整，任务数仍为零。[树屋复习用例](../zhiyu-web/tests/study-agent.spec.ts)用两株同类植物验证了切回、重新获取建议和两次独立确认后的任务归属。[普通练习用例](../zhiyu-web/tests/treehouse-growth.spec.ts)使用模拟回复，确认呼吸练习仍可分别加入不同植物。真实供应商、图片和真机未测。

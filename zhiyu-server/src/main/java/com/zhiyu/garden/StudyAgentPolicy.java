@@ -52,6 +52,7 @@ final class StudyAgentPolicy {
         boolean repeat = !change && text.matches("(?s).*(再做一次|再来一次|还是上次|继续上次|就做刚才|重复刚才).*");
         List<String> shown = shownActions(history);
         String previous = shown.isEmpty() ? null : shown.getLast();
+        boolean simpler = previous != null && wantsSimpler(text);
         boolean clarified = history.stream().anyMatch(message -> message.role().equals("user"));
         if (!clarified) {
             String question = switch (currentBlocker) {
@@ -80,7 +81,7 @@ final class StudyAgentPolicy {
             if (message.role().equals("assistant")) {
                 var ids = shownActions(List.of(message));
                 if (!ids.isEmpty()) lastShown = ids.getLast();
-            } else if (lastShown != null && wantsAlternative(message.text())) avoid.add(lastShown);
+            } else if (lastShown != null && (wantsAlternative(message.text()) || wantsSimpler(message.text()))) avoid.add(lastShown);
         }
         latestByAction.values().stream().filter(StudyAgentPolicy::unhelpful).forEach(item -> avoid.add(item.activityId()));
         int effortCeiling = EFFORT.size();
@@ -91,7 +92,8 @@ final class StudyAgentPolicy {
             else if (!unhelpful(latest) && currentBlocker.isEmpty() && !repeat) effortCeiling = EFFORT.indexOf(latest.activityId()) + 1;
         }
         // Chat metadata is only a preference hint; it never authorizes task writes or supplies task outcomes.
-        if (change) avoid.addAll(shown);
+        if (simpler) effortCeiling = Math.min(effortCeiling, EFFORT.indexOf(previous));
+        if (change || simpler) avoid.addAll(shown);
         else if (!repeat && previous != null) avoid.add(previous);
         int budget = timeBudget(text);
         if (budget == 0) {
@@ -104,6 +106,8 @@ final class StudyAgentPolicy {
             .filter(id -> !avoid.contains(id) && EFFORT.indexOf(id) < ceiling)
             .map(id -> ActivityCatalog.STUDY.stream().filter(a -> a.id().equals(id)).findFirst().orElseThrow())
             .filter(a -> a.minutes() <= minutes).toList();
+        if (eligible.isEmpty() && simpler) return new Plan("CLARIFY", null,
+            "暂时没有更轻的步骤了。可以先停一下，或者告诉我，刚才哪一步最费力？");
         if (eligible.isEmpty()) return new Plan("CLARIFY", null, change
             ? "这几种小行动都没对上你的需要，我先不重复推了。是步骤本身不适合，还是你更需要把眼前的事情排个先后？"
             : "现有的小行动可能仍然太费力，我先不增加任务。你更想调整哪一步，还是先暂停？");
@@ -120,14 +124,16 @@ final class StudyAgentPolicy {
             default -> "直接接触一小段内容，让这次开始落在具体材料上，不要求读完整章。";
         };
         if ("URGENT".equals(contextBlocker)) reason = "你提到事情多、怕来不及，这次选择一个能落到具体资料上的起点。" + reason;
-        if (change) reason = "这次避开刚才展示过的方案。" + reason;
+        if (simpler) reason = "你觉得刚才那一步太难，这次减少了要做的事。" + reason;
+        else if (change) reason = "这次避开刚才展示过的方案。" + reason;
         if (latest != null && "TOO_HARD".equals(latest.feedback())) reason += "考虑到你上次反馈太难，已减少步骤、降低门槛。";
         else if (latest != null && unhelpful(latest)) reason += "已避开你近期反馈没有帮助或评分较低的行动。";
         else if (latest != null && "SKIPPED".equals(latest.status())) reason += "上次跳过的原因不作推断，这次先换个起点。";
         else if (latest != null && "DONE".equals(latest.status()) && latest.helpfulScore() == null) reason += "上次完成但未评分，不推断效果。";
         if (budget > 0) reason += "预计时长不超过你表达的时间意愿。";
         String guidance;
-        if (change) guidance = variant(history, "可以换。刚才那条先放下，这次从另一种方式切入。", "有，我们换个起点，不继续重复刚才那条。");
+        if (simpler) guidance = "那就再缩小一步。看看这个起点合不合适，随时可以停下。";
+        else if (change) guidance = variant(history, "可以换。刚才那条先放下，这次从另一种方式切入。", "有，我们换个起点，不继续重复刚才那条。");
         else guidance = switch (contextBlocker) {
             case "URGENT" -> variant(history, "你担心的是来不及，而不只是打不开资料。这次把起点落到具体内容上，不要求一次处理完所有事。",
                 "事情堆在一起时，每一件都像在催你。我们先让眼前这一小步具体一点，再看是否适合继续。");
@@ -145,7 +151,9 @@ final class StudyAgentPolicy {
     static List<ActivityCatalog.Activity> searchCandidates(String text, List<GardenChatController.Message> history, List<Feedback> feedback, int minutes) {
         Plan plan = decide(text, history, feedback);
         if (!"RECOMMEND".equals(plan.phase()) || plan.action() == null) return List.of();
-        Set<String> avoid = new HashSet<>(shownActions(history));
+        var shown = shownActions(history);
+        int effortLimit = wantsSimpler(text) && !shown.isEmpty() ? EFFORT.indexOf(shown.getLast()) : EFFORT.size();
+        Set<String> avoid = new HashSet<>(shown);
         feedback.stream().filter(StudyAgentPolicy::unhelpful).map(Feedback::activityId).forEach(avoid::add);
         feedback.stream().filter(item -> "TOO_HARD".equals(item.feedback())).map(Feedback::activityId).forEach(avoid::add);
         int ceiling = minutes <= 0 ? 3 : Math.min(minutes, 3);
@@ -154,6 +162,7 @@ final class StudyAgentPolicy {
         ActivityCatalog.STUDY.stream()
             .filter(activity -> !activity.id().equals(plan.action().id()))
             .filter(activity -> !avoid.contains(activity.id()))
+            .filter(activity -> EFFORT.indexOf(activity.id()) < effortLimit)
             .filter(activity -> activity.minutes() <= ceiling)
             .limit(2)
             .forEach(result::add);
@@ -163,6 +172,9 @@ final class StudyAgentPolicy {
     private static String variant(List<GardenChatController.Message> history, String first, String second) {
         String previousText = history.stream().filter(m -> m.role().equals("assistant")).reduce((a,b) -> b).map(GardenChatController.Message::text).orElse("");
         return previousText.equals(first) ? second : first;
+    }
+    private static boolean wantsSimpler(String text) {
+        return text.contains("太难了") || text.contains("更简单") || text.contains("再简单一点");
     }
     private static boolean wantsAlternative(String text) {
         return text.matches("(?s).*(别的办法|其他办法|其它办法|其他方法|换个|换一个|换一种|换种|不合适|没用|没有帮助|已经做过|做过了|不要这个|别再推荐|别重复).*");

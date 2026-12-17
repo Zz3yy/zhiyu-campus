@@ -164,6 +164,38 @@ test('screenshot conversation changes suggestions after urgency and requests for
   } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
 })
 
+test('adjusting an unconfirmed suggestion preserves an unsent draft and never writes tasks',async({page})=>{
+  const headers=await enter(page)
+  try {
+    await page.setViewportSize({width:360,height:640})
+    await openChat(page)
+    await send(page,'考试资料太多')
+    await send(page,'不知道从哪里开始')
+    const draft=page.getByLabel('想说的话')
+    const note='这是一条未发送的草稿'
+    await draft.fill(note)
+    const adjust=page.getByRole('group',{name:'调整复习建议'})
+    const easier=adjust.getByRole('button',{name:'太难了，简单点'})
+    await expect(adjust).toBeVisible()
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy()
+    await page.route('**/api/garden/chat/stream',route=>route.abort(),{times:1})
+    await adjust.getByRole('button',{name:'换一种方法'}).click()
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expect(draft).toHaveValue(note)
+    const request=page.waitForRequest('**/api/garden/chat/stream')
+    await easier.click()
+    expect((await request).postData()).not.toContain(note)
+    await expect(page.getByRole('button',{name:'加入任务簿：只打开一份复习资料'})).toBeEnabled()
+    await expect(draft).toHaveValue(note)
+    await easier.click()
+    await expect(page.locator('.tree-message.guide').last()).toContainText('暂时没有更轻的步骤')
+    await expect(adjust).toHaveCount(0)
+    await expect(page.getByRole('button',{name:/加入任务簿：/})).toHaveCount(0)
+    await expect(draft).toHaveValue(note)
+    expect((await (await page.request.get(base,{headers})).json()).data.garden.tasks).toHaveLength(0)
+  } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
+})
+
 test('a study suggestion stays with its original plant until the user requests another',async({page})=>{
   const headers=await enter(page)
   const read=async()=> (await (await page.request.get(base,{headers})).json()).data.garden

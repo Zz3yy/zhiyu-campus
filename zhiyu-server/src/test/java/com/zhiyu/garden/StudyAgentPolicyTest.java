@@ -24,6 +24,18 @@ class StudyAgentPolicyTest {
         var smallest=plan("继续","exam_open","SKIPPED",null,"TOO_HARD");
         assertNull(smallest.action());assertEquals("CLARIFY",smallest.phase());
     }
+    @Test void easierRequestConstrainsBothRecommendationAndSearchBeforeAnyTaskExists() {
+        var history = new ArrayList<>(HISTORY);
+        history.add(new GardenChatController.Message("assistant", "建议看目录", "exam_outline"));
+        String request = "这一步太难了，能更简单一点吗？";
+        var plan = StudyAgentPolicy.decide(request, history, List.of());
+        assertEquals("exam_open", plan.action().id());
+        assertEquals(plan.activities(), StudyAgentPolicy.searchCandidates(request, history, List.of(), 3));
+        history.add(new GardenChatController.Message("user", request));
+        history.add(new GardenChatController.Message("assistant", "建议打开资料", "exam_open"));
+        assertEquals("CLARIFY", StudyAgentPolicy.decide(request, history, List.of()).phase());
+        assertTrue(StudyAgentPolicy.searchCandidates(request, history, List.of(), 3).isEmpty());
+    }
     @Test void unhelpfulActionsAndLowScoresAreNotRepeated() {
         for(String id:List.of("exam_open","exam_outline","exam_paragraph","exam_question")) {
             assertNotEquals(id,plan("继续",id,"SKIPPED",null,"NOT_HELPFUL").action().id());
