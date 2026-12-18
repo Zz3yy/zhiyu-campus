@@ -11,6 +11,15 @@ async function enter(page: Page) {
   const token=await page.evaluate(()=>localStorage.getItem('zhiyu.garden.token'))
   return {Authorization:`Bearer ${token}`}
 }
+async function checkWidths(page:Page,scenario:string) {
+  const original=page.viewportSize()!
+  for(const [width,height] of [[360,640],[390,844],[1366,900]]) {
+    await page.setViewportSize({width,height})
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)
+    await page.screenshot({path:`test-results/${scenario}-${width}.png`,fullPage:true})
+  }
+  await page.setViewportSize(original)
+}
 async function openChat(page: Page) {
   await page.getByRole('navigation').getByRole('button',{name:'树屋倾诉'}).click()
 }
@@ -130,6 +139,7 @@ test('a slow cloud reply shows real waiting time without resending the message',
     await page.clock.fastForward(11000)
     await expect(page.locator('.streaming-message')).toContainText('不用重复发送')
     await expect(page.getByRole('button',{name:'发送消息'})).toBeDisabled()
+    await checkWidths(page,'waiting')
     release()
     await expect(page.locator('.streaming-message')).toHaveCount(0)
     await expect(page.getByText('合成测试：这次要复习哪门课？')).toBeVisible()
@@ -219,6 +229,7 @@ test('adjusting an unconfirmed suggestion preserves an unsent draft and never wr
     await adjust.getByRole('button',{name:'换一种方法'}).click()
     await expect(page.getByRole('alert')).toBeVisible()
     await expect(draft).toHaveValue(note)
+    await checkWidths(page,'offline')
     const request=page.waitForRequest('**/api/garden/chat/stream')
     await easier.click()
     expect((await request).postData()).not.toContain(note)

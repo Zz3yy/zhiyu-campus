@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronRight, CircleHelp, Flower2, Home, Leaf, LoaderCircle, MessageCircle, Plus, ShieldCheck, Sprout, Trash2, Wind, X } from 'lucide-react'
 import { Activity, ApiError, Entry, Garden, Reflection, Snapshot, Thought, dateInZone, enterGarden, forgetSession, hasSession, needsHelp, newRequestId, request, stage, timezone } from './api'
 import { Keeper, Landscape, Plant, plantInfo, plants } from './Art'
@@ -61,6 +61,18 @@ export function GardenApp() {
   const today = dateInZone(now)
   const selectedEntry = garden?.entries.find(e=>e.id===selected)
   const pending = garden?.entries.find(e=>!e.reflection && e.date<dateInZone(now,e.timezone))
+  const main = useRef<HTMLElement>(null)
+  useLayoutEffect(()=>{
+    if(!reportDate) main.current?.focus({preventScroll:true})
+  },[page,reportDate])
+  function revealFocus(target:HTMLElement) {
+    if(!window.matchMedia('(max-width:520px)').matches || target===main.current || target.closest('dialog')) return
+    // Tab may leave a control partially behind the fixed bottom navigation.
+    requestAnimationFrame(()=>{
+      if(document.activeElement===target && target.matches(':focus-visible'))
+        target.scrollIntoView({block:'nearest',behavior:'instant'})
+    })
+  }
   const navigate = (key: Page, date?:string) => {
     setReportDate(date)
     setPage(key)
@@ -76,7 +88,7 @@ export function GardenApp() {
   return <ErrorContext.Provider value={error}><div className="garden-app">
     <a className="skip-link" href="#main-content">跳到主要内容</a>
     <aside className="g-sidebar"><button className="g-brand" onClick={()=>navigate('home')}><span><Sprout size={24}/></span><div>知愈校园<small>情 绪 花 园</small></div></button><nav aria-label="主导航">{pages.map(({key,label,icon:Icon})=><button key={key} className={page===key?'active':''} aria-current={page===key?'page':undefined} onClick={()=>navigate(key)}><Icon size={20}/><span>{label}</span>{key===page && <i/>}</button>)}</nav><div className="sidebar-keeper"><Keeper pose="care"/><p>慢慢来，<br/>生长有自己的节奏。</p></div><button className="privacy-link" aria-label="隐私与我的数据" onClick={()=>setSettings(true)}><ShieldCheck size={17}/><span>隐私与我的数据</span></button></aside>
-    <main id="main-content" className="g-main" tabIndex={-1}><header className="g-header"><div><span className="overline">{new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(now)}</span><h1>{page==='home'?greeting():pages.find(p=>p.key===page)?.label}</h1></div>
+    <main ref={main} onFocus={event=>revealFocus(event.target)} id="main-content" className="g-main" tabIndex={-1}><header className="g-header"><div><span className="overline">{new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',weekday:'long'}).format(now)}</span><h1>{page==='home'?greeting():pages.find(p=>p.key===page)?.label}</h1></div>
       <button className="help-button mobile-privacy" aria-label="隐私与我的数据" onClick={()=>setSettings(true)}><ShieldCheck size={18}/></button>
       <button className="help-button" aria-label="寻求帮助" onClick={()=>setHelp(true)}><CircleHelp size={18}/><span>寻求帮助</span></button>
     </header>
@@ -112,7 +124,7 @@ function Intensity({value,onChange,label='这份感受有多强烈？'}:{value:n
 function Dialog({title,onClose,children}:{title:string;onClose:()=>void;children:ReactNode}) {
   const error=useContext(ErrorContext)
   const ref=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{const dialog=ref.current;dialog?.showModal();return()=>dialog?.close()},[])
+  useLayoutEffect(()=>{const dialog=ref.current;dialog?.showModal();return()=>dialog?.close()},[])
   return <dialog ref={ref} className="g-dialog" aria-label={title} onCancel={e=>{e.preventDefault();onClose()}}><header><h2>{title}</h2><button autoFocus className="g-icon" aria-label="关闭窗口" onClick={onClose}><X size={20}/></button></header>{error && <p className="error-text" role="alert">{error}</p>}{children}</dialog>
 }
 

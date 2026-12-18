@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { CheckCircle2, ChevronRight, Leaf, Sprout } from 'lucide-react'
 import { type Garden, type Task, stage, streak } from './api'
 import { Keeper, Plant, plantInfo, plants } from './Art'
@@ -10,6 +10,23 @@ export function Report({garden,today,initialDate,onSelect}:ReportProps) {
   const days = gardenWeek(garden,today)
   const [selectedDate,setSelectedDate] = useState(initialDate ?? today)
   const selected = days.find(day=>day.date===selectedDate) ?? days[6]
+  const selectedButton = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(()=>{
+    if(!initialDate) return
+    selectedButton.current?.focus({preventScroll:true})
+    selectedButton.current?.scrollIntoView({block:'center',behavior:'instant'})
+  },[initialDate])
+
+  function moveDay(event:KeyboardEvent<HTMLButtonElement>,index:number) {
+    const next = event.key==='ArrowLeft' ? Math.max(0,index-1)
+      : event.key==='ArrowRight' ? Math.min(days.length-1,index+1)
+      : event.key==='Home' ? 0 : event.key==='End' ? days.length-1 : null
+    if(next===null || event.altKey || event.ctrlKey || event.metaKey) return
+    event.preventDefault()
+    setSelectedDate(days[next].date)
+    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+  }
+
   const entries = days.flatMap(day=>day.entries)
   const recordedDays = days.filter(day=>day.readingCount).length
   const done = days.flatMap(day=>day.tasks).filter(task=>task.status==='DONE')
@@ -33,13 +50,14 @@ export function Report({garden,today,initialDate,onSelect}:ReportProps) {
       <Trend days={days} selected={selected.date}/>
       <section className="daily-journal" aria-label="每日回看">
         <h3>每日回看</h3>
-        <p className="muted-copy">选择日期，查看当天的播种、复盘和行动反馈。</p>
+        <p className="muted-copy">选择日期查看当天记录，也可用左右方向键切换。</p>
         <div className="week-garden" role="group" aria-label="近七天每日记录">
-          {days.map(day=>{
+          {days.map((day,index)=>{
             const active=day.date===selected.date
             const description=day.readingCount || day.tasks.length
               ? `${day.entries.length} 株植物，${day.reflections.length} 次复盘，${day.tasks.length} 项行动` : '没有记录'
             return <button key={day.date} className={`garden-day ${active?'selected':''}`}
+              ref={active?selectedButton:null} onKeyDown={event=>moveDay(event,index)}
               aria-pressed={active} onClick={()=>setSelectedDate(day.date)} aria-label={day.date+'，'+description}>
               <span>{day.date===today?'今天':day.label}</span>
               <b>{day.date.slice(-2)}</b>

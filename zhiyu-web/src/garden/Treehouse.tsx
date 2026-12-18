@@ -140,6 +140,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
   const [pending,setPending]=useState(false); const [error,setError]=useState(''); const [statusKnown,setStatusKnown]=useState(false)
   const [streamText,setStreamText]=useState(''); const [streamStatus,setStreamStatus]=useState('')
   const [imageBusy,setImageBusy]=useState(false); const imageLock=useRef(false)
+  const returnToDraft=useRef(false)
   const lock=useRef(false); const alive=useRef(true); const bottom=useRef<HTMLDivElement>(null); const composer=useRef<HTMLTextAreaElement>(null)
   useEffect(()=>{
     alive.current=true
@@ -157,6 +158,15 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
     field.style.height='auto'
     field.style.height=Math.min(field.scrollHeight+2,144)+'px'
   },[draft])
+  useEffect(()=>{
+    if(pending || !returnToDraft.current) return
+    returnToDraft.current=false
+    const field=composer.current
+    if(!safetyPaused && field && (document.activeElement===document.body || document.activeElement===field)) {
+      field.focus({preventScroll:true})
+      field.scrollIntoView({block:'nearest',behavior:'instant'})
+    }
+  },[pending,safetyPaused])
   function resetConversation() {
     setMessages([])
     setDraft('')
@@ -165,6 +175,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
   }
   async function send(text:string,fromDraft=false) {
     if(!text.trim()||lock.current||imageLock.current||safetyPaused)return
+    returnToDraft.current=fromDraft && document.activeElement===composer.current
     const submittedText=text.trim()
     const history=messages.slice(-12).map(({role,text,activities})=>({role,text,activityId:role==='assistant'&&activities?.[0]?.id.startsWith('exam_')?activities[0].id:undefined}))
     lock.current=true;setPending(true);setError('');setStreamStatus(cloud?'正在连接豆包。':'正在准备本地引导。')
@@ -241,5 +252,5 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
     </div>
     <div className="treehouse-actions"><button className="g-text" onClick={onHelp}>查看求助方式</button><button className="g-text" onClick={onBreathe}><Wind size={17}/>先一起呼吸两分钟</button>{!safetyPaused&&garden.entries.length>0&&<button className="g-text" onClick={()=>onSelect(garden.entries[garden.entries.length-1].id)}>打开最近植物的练习<ArrowRight size={15}/></button>}</div>
     {safetyPaused&&<p className="form-feedback" role="status">本次对话的普通复习建议已暂停，请先查看现实求助方式。没有自动通知任何人。</p>}
-    <div className="chat-compose-dock"><div className="quick-emotions">{['不知道从哪里开始','资料太多','担心学不会','想先休息'].map(text=><button key={text} disabled={pending||imageBusy||safetyPaused} onClick={()=>void send(text)}>{text}</button>)}</div>{IMAGE_INPUT_ENABLED&&<ImageInput disabled={pending||safetyPaused} onBusyChange={value=>{imageLock.current=value;setImageBusy(value)}} onUse={text=>{if(draft.trim()){setError('输入框里还有文字，请先发送或清空，再放入图片识别草稿。');return false}setDraft(text);setError('');return true}}/>}<form className="tree-composer" onSubmit={e=>{e.preventDefault();void send(draft,true)}}><label className="sr-only" htmlFor="tree-draft">想说的话</label><textarea ref={composer} id="tree-draft" disabled={pending||imageBusy||safetyPaused} value={draft} maxLength={1000} rows={1} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(draft,true)}}} placeholder="说说复习卡点，或你愿意先花几分钟…"/><button className="g-button" disabled={!draft.trim()||pending||imageBusy||safetyPaused} aria-label="发送消息">发送<ArrowRight size={16}/></button></form><p className="treehouse-privacy"><ShieldCheck size={13}/>本应用不持久保存聊天正文，离开树屋清空页面记录。发送的内容经过后端处理；启用豆包后还会发送到服务商。不是紧急求助通道。</p></div></section>
+    <div className="chat-compose-dock"><div className="quick-emotions">{['不知道从哪里开始','资料太多','担心学不会','想先休息'].map(text=><button key={text} disabled={pending||imageBusy||safetyPaused} onClick={()=>void send(text)}>{text}</button>)}</div>{IMAGE_INPUT_ENABLED&&<ImageInput disabled={pending||safetyPaused} onBusyChange={value=>{imageLock.current=value;setImageBusy(value)}} onUse={text=>{if(draft.trim()){setError('输入框里还有文字，请先发送或清空，再放入图片识别草稿。');return false}setDraft(text);setError('');return true}}/>}<form className="tree-composer" onSubmit={e=>{e.preventDefault();void send(draft,true)}}><label className="sr-only" htmlFor="tree-draft">想说的话</label><textarea ref={composer} id="tree-draft" disabled={pending||imageBusy||safetyPaused} value={draft} maxLength={1000} rows={1} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){e.preventDefault();void send(draft,true)}}} placeholder="说说复习卡点或时间…"/><button className="g-button" disabled={!draft.trim()||pending||imageBusy||safetyPaused} aria-label="发送消息">发送<ArrowRight size={16}/></button></form><p className="treehouse-privacy"><ShieldCheck size={13}/>本应用不持久保存聊天正文，离开树屋清空页面记录。发送的内容经过后端处理；启用豆包后还会发送到服务商。不是紧急求助通道。</p></div></section>
 }
