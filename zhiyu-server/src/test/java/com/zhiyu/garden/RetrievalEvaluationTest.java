@@ -36,6 +36,10 @@ class RetrievalEvaluationTest {
     enum Outcome { NO_REFERENCE, HIT, NO_LEXICAL_OVERLAP, OUTSIDE_TOP_THREE }
     record Diagnosis(String id, Outcome outcome, int relevant, int lexicalMatches, int hits) {}
     record Diagnostics(String version, List<Diagnosis> rows) {}
+    record Summary(int hitQuestions, double hit3, int emptyResults, Metrics macro) {}
+    record Ranking(List<String> top, Metrics metrics) {}
+    record Comparison(String version, int total, int scored, Map<String, Summary> summaries,
+                      Map<String, Map<String, Ranking>> rows) {}
 
     @Test void runOfflineEvaluation() throws Exception {
         var provider = new DefaultListableBeanFactory().getBeanProvider(JdbcTemplate.class);
@@ -47,6 +51,7 @@ class RetrievalEvaluationTest {
             .sorted(Comparator.comparing(KnowledgeBase.Document::id)).toList();
         List<Prompt> prompts = new ArrayList<>();
         Map<String, List<String>> ranks = new LinkedHashMap<>();
+        Map<String, List<String>> bmRanks = new LinkedHashMap<>();
         Set<String> seen = new HashSet<>();
         for (String line : Files.readAllLines(Path.of("src/test/resources/rag/questions.jsonl"))) {
             var q = JSON.readValue(line, Question.class);
@@ -54,11 +59,16 @@ class RetrievalEvaluationTest {
             var filters = KnowledgeBase.userFilters(HISTORY, q.query());
             var allowed = StudyAgentPolicy.searchCandidates(q.query(), HISTORY, List.of(), 3).stream()
                 .map(ActivityCatalog.Activity::id).collect(Collectors.toSet());
-            var eligible = docs.stream().filter(filters::accepts)
+            var pool = docs.stream().filter(filters::accepts)
                 .filter(d -> d.activityId().isEmpty() || allowed.contains(d.activityId()))
-                .map(KnowledgeBase.Document::id).toList();
+                .toList();
+            var eligible = pool.stream().map(KnowledgeBase.Document::id).toList();
             prompts.add(new Prompt(q, filters, eligible));
-            var result = kb.search(GardenChatController.sanitize(q.query()), allowed, filters);
+            String query = GardenChatController.sanitize(q.query());
+            var lexical = topBm25(KnowledgeBase.bm25(query, pool));
+            assertTrue(eligible.containsAll(lexical), q.id());
+            bmRanks.put(q.id(), lexical);
+            var result = kb.search(query, allowed, filters);
             assertEquals("memory-hybrid", result.mode());
             assertTrue(Set.of("MATCHED", "NO_MATCH").contains(result.status()), q.id());
             var ids = result.citations().stream().map(KnowledgeBase.Citation::id).toList();
@@ -71,6 +81,10 @@ class RetrievalEvaluationTest {
         String version = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(worksheet)));
         Files.createDirectories(OUTPUT);
         var writer = JSON.writerWithDefaultPrettyPrinter();
+        var rankings = new LinkedHashMap<String, Map<String, List<String>>>();
+        rankings.put("hybrid", ranks);
+        rankings.put("bm25", bmRanks);
+        writer.writeValue(OUTPUT.resolve("rankings-" + version + ".json").toFile(), rankings);
         writer.writeValue(OUTPUT.resolve("worksheet.json").toFile(), worksheet);
         var blank = new Sheet(version, "", "", ranks.keySet().stream().map(id -> new Label(id, null, "")).toList());
         writer.writeValue(OUTPUT.resolve("blank.json").toFile(), blank);
@@ -89,6 +103,8 @@ class RetrievalEvaluationTest {
         var file = dir.resolve("resolution.json");
         var resolution = Files.exists(file) ? JSON.readValue(file.toFile(), Sheet.class) : null;
         var report = evaluate(version, prompts, ranks, a, b, resolution);
+        var comparison = compare(version, report, rankings);
+        var comparisonFile = OUTPUT.resolve("comparison-" + version + ".json");
         var promptsById = prompts.stream().collect(Collectors.toMap(p -> p.question().id(), p -> p));
         var diagnostics = new Diagnostics(version, report.rows().stream()
             .map(row -> diagnose(row, promptsById.get(row.id()), docs)).toList());
@@ -96,8 +112,36 @@ class RetrievalEvaluationTest {
         var details = OUTPUT.resolve("diagnostics-" + version + ".json");
         writer.writeValue(details.toFile(), diagnostics);
         writer.writeValue(output.toFile(), report);
+        writer.writeValue(comparisonFile.toFile(), comparison);
+        System.out.println("RAG comparison: " + comparisonFile);
+        comparison.summaries().forEach((name, summary) -> System.out.println(name + " " + summary));
         System.out.println("RAG diagnostics: " + details);
         System.out.println("RAG report: " + output + " " + report.macro());
+    }
+
+    private static List<String> topBm25(Map<String, Double> scores) {
+        return scores.keySet().stream().filter(id -> scores.get(id) > 0)
+            .sorted(Comparator.comparingDouble((String id) -> scores.get(id)).reversed().thenComparing(id -> id))
+            .limit(3).toList();
+    }
+
+    private static Comparison compare(String version, Report reference, Map<String, Map<String, List<String>>> ranks) {
+        Map<String, Summary> summaries = new LinkedHashMap<>();
+        Map<String, Map<String, Ranking>> rows = new LinkedHashMap<>();
+        for (var run : ranks.entrySet()) {
+            List<Row> scored = new ArrayList<>();
+            for (Row row : reference.rows()) {
+                List<String> ids = Objects.requireNonNull(run.getValue().get(row.id()));
+                assertTrue(ids.size() <= 3 && new HashSet<>(ids).size() == ids.size());
+                Metrics metrics = row.relevant().isEmpty() ? null : score(ids, row.relevant());
+                scored.add(new Row(row.id(), ids, row.relevant(), metrics));
+                rows.computeIfAbsent(row.id(), key -> new LinkedHashMap<>()).put(run.getKey(), new Ranking(ids, metrics));
+            }
+            var result = summarize(scored, reference.disagreements());
+            int hits = (int) scored.stream().filter(r -> r.scores() != null && r.scores().mrr3() > 0).count();
+            summaries.put(run.getKey(), new Summary(hits, (double) hits / result.scored(), result.emptyResults(), result.macro()));
+        }
+        return new Comparison(version, reference.total(), reference.scored(), summaries, rows);
     }
 
     // Inspect only the approved, eligible pool. Labels never influence search or ranking.
@@ -158,6 +202,10 @@ class RetrievalEvaluationTest {
             var retrieved = ranks.get(id);
             rows.add(new Row(id, retrieved, gold, gold.isEmpty() ? null : score(retrieved, gold)));
         }
+        return summarize(rows, conflicts.size());
+    }
+
+    private static Report summarize(List<Row> rows, int disagreements) {
         List<Metrics> valid = rows.stream().map(Row::scores).filter(Objects::nonNull).toList();
         assertFalse(valid.isEmpty(), "No questions with relevant documents");
         var macro = new Metrics(valid.stream().mapToDouble(Metrics::recall1).average().orElseThrow(),
@@ -165,7 +213,7 @@ class RetrievalEvaluationTest {
             valid.stream().mapToDouble(Metrics::mrr3).average().orElseThrow(),
             valid.stream().mapToDouble(Metrics::ndcg3).average().orElseThrow());
         return new Report(rows.size(), valid.size(), rows.stream().mapToInt(r -> r.relevant().size()).sum(),
-            (int) rows.stream().filter(r -> r.retrieved().isEmpty()).count(), conflicts.size(), macro, rows);
+            (int) rows.stream().filter(r -> r.retrieved().isEmpty()).count(), disagreements, macro, rows);
     }
 
     private static Metrics score(List<String> retrieved, Set<String> relevant) {
@@ -192,6 +240,11 @@ class RetrievalEvaluationTest {
         assertEquals(Outcome.NO_LEXICAL_OVERLAP, classify(new Row("3", top, Set.of("e"), null), lexical).outcome());
         assertEquals(Outcome.OUTSIDE_TOP_THREE, classify(new Row("4", top, Set.of("d"), null), lexical).outcome());
         assertThrows(AssertionError.class, () -> classify(new Row("5", top, Set.of("a"), null), Set.of("a")));
+    }
+
+    @Test void lexicalBaselineDropsZeroesAndBreaksTiesById() {
+        assertEquals(List.of("b","a","c"), topBm25(Map.of("c",1.0,"b",2.0,"a",1.0,"d",1.0,"e",0.0)));
+        assertTrue(topBm25(Map.of("x",0.0)).isEmpty());
     }
 
     @Test void scoresUseAllRelevantDocumentsAndStopAtThree() {
@@ -231,6 +284,12 @@ class RetrievalEvaluationTest {
         assertEquals(1, report.disagreements());
         assertEquals(1, report.emptyResults());
         assertEquals(new Metrics(.5, .5, .5, .5), report.macro());
+        var comparison = compare("v", report, Map.of("original", ranks,
+            "alternate", Map.of("1", List.of("y","x"), "2", List.of("x"), "3", List.of())));
+        assertEquals(.5, comparison.summaries().get("original").hit3());
+        assertEquals(1.0, comparison.summaries().get("alternate").hit3());
+        assertEquals(.75, comparison.summaries().get("alternate").macro().mrr3());
+        assertNull(comparison.rows().get("3").get("alternate").metrics());
     }
 
     private static Sheet fixture(String reviewer, Label... labels) {
