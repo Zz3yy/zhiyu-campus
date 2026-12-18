@@ -33,6 +33,18 @@ class KnowledgePostgresTest {
         assertEquals("MATCHED", filtered.status());
         assertEquals(memory.citations().stream().map(KnowledgeBase.Citation::id).toList(), filtered.citations().stream().map(KnowledgeBase.Citation::id).toList());
         assertTrue(filtered.citations().stream().allMatch(c -> c.metadata().timeMinutes() <= 2 && c.metadata().scenes().contains("dormitory")));
+        var commute = new KnowledgeBase.Filters(1, null, "commute", null);
+        String question = "坐地铁时能看书吗";
+        var expanded = kb.search(question, Set.of(), commute);
+        var control = new KnowledgeBase(null, docs, reviews).search(question, Set.of(), commute);
+        assertTrue(expanded.citations().stream().anyMatch(c -> c.title().contains("通勤")));
+        assertEquals(control.citations().stream().map(KnowledgeBase.Citation::id).toList(),
+            expanded.citations().stream().map(KnowledgeBase.Citation::id).toList());
+        assertTrue(expanded.citations().stream().allMatch(c -> c.metadata().scenes().contains("commute")
+            && c.metadata().timeMinutes() == 1 && c.activityId().isEmpty()));
+        var id = expanded.citations().getFirst().id();
+        jdbc.update("UPDATE garden_knowledge_documents SET review_status='PENDING' WHERE id=?", id);
+        assertTrue(kb.search(question, Set.of(), commute).citations().stream().noneMatch(c -> c.id().equals(id)));
         // SQL filters must constrain database state, independently of in-memory metadata.
         jdbc.update("UPDATE garden_knowledge_documents SET time_minutes=60 WHERE id='kb-spacing-concept'");
         assertTrue(kb.search("间隔重复的基本原理", Set.of(), filters).citations().stream().noneMatch(c -> c.id().equals("kb-spacing-concept")));

@@ -121,6 +121,10 @@ public class KnowledgeBase {
     }
     public Retrieval search(String query, Set<String> allowedActivityIds) { return search(query, allowedActivityIds, Filters.none()); }
     public Retrieval search(String query, Set<String> allowedActivityIds, Filters filters) {
+        return searchLiteral(StudyQuery.expand(query), allowedActivityIds, filters);
+    }
+    // Offline comparisons use the identical audited search path, without query expansion.
+    Retrieval searchLiteral(String query, Set<String> allowedActivityIds, Filters filters) {
         return search(query, allowedActivityIds, filters, false);
     }
     public Retrieval searchActions(String query, Set<String> allowedActivityIds, Filters filters) {
@@ -136,7 +140,7 @@ public class KnowledgeBase {
             if (approvedDocs.isEmpty()) return empty(mode, "NO_APPROVED_CONTENT", filters);
             List<Document> eligible = approvedDocs.stream().filter(filters::accepts).toList();
             if (eligible.isEmpty()) return empty(mode, "NO_MATCH", filters);
-            String bounded = query == null ? "" : query.substring(0, Math.min(query.length(), 1000));
+            String bounded = StudyQuery.bounded(query);
             if (tokens(bounded).isEmpty()) return empty(mode, "NO_MATCH", filters);
             double[] vector = embed(bounded); Map<String, Double> cosine = new HashMap<>();
             if (jdbc == null) eligible.forEach(d -> cosine.put(d.id(), similarity(vector, embed(searchText(d)))));

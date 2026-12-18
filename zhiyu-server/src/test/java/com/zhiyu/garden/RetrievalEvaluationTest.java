@@ -24,6 +24,12 @@ class RetrievalEvaluationTest {
         List.of(new GardenChatController.Message("user", "我想开始复习"));
 
     record Question(String id, String query) {}
+    record Paraphrase(String query, List<String> topics) {
+        boolean hit(List<String> ids) {
+            return ids.stream().anyMatch(id -> topics.stream().anyMatch(id::startsWith));
+        }
+    }
+    record ProbeResult(String query, List<String> original, List<String> candidate, boolean before, boolean after) {}
     record Prompt(Question question, KnowledgeBase.Filters filters, List<String> eligible) {}
     record Document(String id, String title, String content, String hash) {}
     record Worksheet(List<Prompt> prompts, List<Document> documents) {}
@@ -52,6 +58,7 @@ class RetrievalEvaluationTest {
         List<Prompt> prompts = new ArrayList<>();
         Map<String, List<String>> ranks = new LinkedHashMap<>();
         Map<String, List<String>> bmRanks = new LinkedHashMap<>();
+        Map<String, List<String>> original = new LinkedHashMap<>();
         Set<String> seen = new HashSet<>();
         for (String line : Files.readAllLines(Path.of("src/test/resources/rag/questions.jsonl"))) {
             var q = JSON.readValue(line, Question.class);
@@ -74,6 +81,12 @@ class RetrievalEvaluationTest {
             var ids = result.citations().stream().map(KnowledgeBase.Citation::id).toList();
             assertTrue(eligible.containsAll(ids) && ids.size() <= 3 && new HashSet<>(ids).size() == ids.size(), q.id());
             assertNull(ranks.put(q.id(), ids), "Duplicate question ID");
+            var baseline = kb.searchLiteral(query, allowed, filters);
+            var prior = baseline.citations().stream().map(KnowledgeBase.Citation::id).toList();
+            assertTrue(eligible.containsAll(prior) && prior.size() <= 3 && new HashSet<>(prior).size() == prior.size(), q.id());
+            assertEquals(lexical.isEmpty(), prior.isEmpty(), q.id());
+            assertTrue(Set.of("MATCHED", "NO_MATCH").contains(baseline.status()), q.id());
+            original.put(q.id(), prior);
         }
         assertEquals(32, prompts.size());
         var worksheet = new Worksheet(prompts, docs.stream()
@@ -82,8 +95,9 @@ class RetrievalEvaluationTest {
         Files.createDirectories(OUTPUT);
         var writer = JSON.writerWithDefaultPrettyPrinter();
         var rankings = new LinkedHashMap<String, Map<String, List<String>>>();
-        rankings.put("hybrid", ranks);
+        rankings.put("hybrid", original);
         rankings.put("bm25", bmRanks);
+        rankings.put("expanded", ranks);
         writer.writeValue(OUTPUT.resolve("rankings-" + version + ".json").toFile(), rankings);
         writer.writeValue(OUTPUT.resolve("worksheet.json").toFile(), worksheet);
         var blank = new Sheet(version, "", "", ranks.keySet().stream().map(id -> new Label(id, null, "")).toList());
@@ -148,7 +162,7 @@ class RetrievalEvaluationTest {
     private static Diagnosis diagnose(Row row, Prompt prompt, List<KnowledgeBase.Document> docs) {
         var eligible = Set.copyOf(prompt.eligible());
         var pool = docs.stream().filter(d -> eligible.contains(d.id())).toList();
-        var scores = KnowledgeBase.bm25(GardenChatController.sanitize(prompt.question().query()), pool);
+        var scores = KnowledgeBase.bm25(StudyQuery.expand(GardenChatController.sanitize(prompt.question().query())), pool);
         var lexical = scores.entrySet().stream().filter(e -> e.getValue() > 0)
             .map(Map.Entry::getKey).collect(Collectors.toSet());
         return classify(row, lexical);
@@ -245,6 +259,38 @@ class RetrievalEvaluationTest {
     @Test void lexicalBaselineDropsZeroesAndBreaksTiesById() {
         assertEquals(List.of("b","a","c"), topBm25(Map.of("c",1.0,"b",2.0,"a",1.0,"d",1.0,"e",0.0)));
         assertTrue(topBm25(Map.of("x",0.0)).isEmpty());
+    }
+
+    @Test void checkNewPhrasingsSeparatelyFromDevelopmentQuestions() throws Exception {
+        var kb = new KnowledgeBase(new DefaultListableBeanFactory().getBeanProvider(JdbcTemplate.class), JSON);
+        var rows = new ArrayList<ProbeResult>();
+        Set<String> seen = new HashSet<>();
+        for (String line : Files.readAllLines(Path.of("src/test/resources/rag/questions.jsonl"))) {
+            seen.add(JSON.readValue(line, Question.class).query());
+        }
+        for (String line : Files.readAllLines(Path.of("src/test/resources/rag/paraphrases.jsonl"))) {
+            var p = JSON.readValue(line, Paraphrase.class);
+            assertTrue(seen.add(p.query()));
+            assertFalse(p.topics().isEmpty());
+            for (String prefix : p.topics()) {
+                assertFalse(prefix.isBlank());
+                assertTrue(kb.catalog().stream().anyMatch(doc -> doc.id().startsWith(prefix)));
+            }
+            var filters = KnowledgeBase.userFilters(HISTORY, p.query());
+            var allowed = StudyAgentPolicy.searchCandidates(p.query(), HISTORY, List.of(), 3).stream()
+                .map(ActivityCatalog.Activity::id).collect(Collectors.toSet());
+            var query = GardenChatController.sanitize(p.query());
+            var original = kb.searchLiteral(query, allowed, filters).citations().stream().map(KnowledgeBase.Citation::id).toList();
+            var candidate = kb.search(query, allowed, filters).citations().stream().map(KnowledgeBase.Citation::id).toList();
+            rows.add(new ProbeResult(query, original, candidate, p.hit(original), p.hit(candidate)));
+        }
+        assertEquals(12, rows.size());
+        Files.createDirectories(OUTPUT);
+        JSON.writerWithDefaultPrettyPrinter().writeValue(OUTPUT.resolve("paraphrases.json").toFile(), rows);
+        assertTrue(rows.stream().noneMatch(r -> r.before() && !r.after()), "Lost a previously covered topic");
+        assertTrue(rows.stream().anyMatch(r -> !r.before() && r.after()), "No topic coverage gain");
+        System.out.printf("Probe topics: before=%d after=%d total=%d%n", rows.stream().filter(ProbeResult::before).count(),
+            rows.stream().filter(ProbeResult::after).count(), rows.size());
     }
 
     @Test void scoresUseAllRelevantDocumentsAndStopAtThree() {
