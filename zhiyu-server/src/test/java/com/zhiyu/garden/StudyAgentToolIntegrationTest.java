@@ -71,13 +71,16 @@ class StudyAgentToolIntegrationTest {
         AtomicInteger calls = new AtomicInteger();
         AtomicReference<String> firstToolChoice = new AtomicReference<>();
         AtomicReference<String> secondToolChoice = new AtomicReference<>();
+        AtomicReference<List<String>> firstTools = new AtomicReference<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v3/chat/completions", exchange -> {
             int turn = calls.incrementAndGet();
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             var request = mapper.readTree(body);
-            assertTrue(request.path("tools").size() >= 4);
-            if (turn == 1) firstToolChoice.set(request.path("tool_choice").asText());
+            if (turn == 1) {
+                firstToolChoice.set(request.path("tool_choice").asText());
+                firstTools.set(request.path("tools").findValuesAsText("name"));
+            }
             if (turn == 2) secondToolChoice.set(request.path("tool_choice").asText());
             String response;
             if (turn == 1) {
@@ -115,6 +118,7 @@ class StudyAgentToolIntegrationTest {
             assertEquals("doubao", reply.source());
             assertEquals(List.of("search_activities", "propose_action"), reply.toolTrace());
             assertEquals("required", firstToolChoice.get());
+            assertEquals(List.of("search_knowledge_base", "search_activities", "propose_action"), firstTools.get());
             assertEquals("auto", secondToolChoice.get());
             assertEquals("exam_paragraph", reply.activities().getFirst().id());
             assertEquals(0, garden.garden(auth).data().garden().tasks.size());

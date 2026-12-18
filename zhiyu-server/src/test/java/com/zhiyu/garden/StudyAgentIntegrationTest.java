@@ -58,9 +58,49 @@ class StudyAgentIntegrationTest {
     }
     @Test void cloudClarifiesThenOffersOneActionWithoutCreatingTasks() throws Exception {
         assertEquals("CLARIFY",ask(true,false,false,false).phase());
+        var request = mapper.readTree(received.get());
+        assertFalse(request.has("tools"));
+        assertFalse(request.has("tool_choice"));
+        assertEquals(1, calls.get());
         var reply=ask(true,false,false,true);assertEquals("doubao",reply.source());
         assertEquals("RECOMMEND",reply.phase());assertEquals(1,reply.activities().size());
         assertFalse(reply.recommendationReason().isBlank());assertFalse(reply.text().contains(reply.activities().getFirst().instructions()));
+        assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
+    }
+    @Test void querySchemaMatchesTheGrantedScopeAndPhase() throws Exception {
+        for (boolean context : List.of(false, true)) {
+            for (boolean feedback : List.of(false, true)) {
+                if (!context && !feedback) continue;
+                ask(true,context,feedback,false);
+                var tools = mapper.readTree(received.get()).path("tools");
+                assertEquals(List.of("query_garden_state"), tools.findValuesAsText("name"));
+                var params = tools.at("/0/function/parameters");
+                assertEquals("scope", params.at("/required/0").asText());
+                var scopes = context && feedback ? List.of("garden","feedback","both")
+                    : List.of(context ? "garden" : "feedback");
+                assertEquals(mapper.valueToTree(scopes), params.at("/properties/scope/enum"));
+            }
+        }
+        var definitions = StudyAgentTools.definitions("EXPLAIN",false,false);
+        assertEquals(List.of("search_knowledge_base"), mapper.valueToTree(definitions).findValuesAsText("name"));
+        assertTrue(StudyAgentTools.definitions("PAUSE",false,false).isEmpty());
+    }
+    @Test void unsolicitedToolsWithoutConsentCannotTriggerASecondRoundOrWrite() throws Exception {
+        var client = new DoubaoClient(mapper, "synthetic", "synthetic", "https://example.invalid") {
+            @Override public AgentResult completeAgent(List<Map<String,Object>> messages, List<Map<String,Object>> tools, String choice) {
+                calls.incrementAndGet();
+                assertTrue(tools.isEmpty());
+                return new AgentResult("UNVALIDATED", List.of(
+                    new ToolCall("read","query_garden_state","{}"),
+                    new ToolCall("write","create_task","{}")), "");
+            }
+        };
+        chat = new GardenChatController(repository, client, mapper);
+        var reply = ask(true,false,false,false);
+        assertEquals(1, calls.get());
+        assertEquals("fallback", reply.source());
+        assertFalse(reply.text().contains("UNVALIDATED"));
+        assertTrue(reply.activities().isEmpty());
         assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
     }
     @Test void feedbackRequiresSeparateConsentAndIsOwnerScopedAndMinimal() throws Exception {

@@ -11,6 +11,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -53,10 +54,13 @@ class GardenHttpTest {
         MvcResult started=mvc.perform(post("/api/garden/chat/stream").header("Authorization",auth).contentType("application/json")
             .content("{\"text\":\"复习资料很多\",\"cloudConsent\":false,\"history\":[]}"))
             .andExpect(request().asyncStarted()).andReturn();
-        mvc.perform(asyncDispatch(started)).andExpect(status().isOk())
+        var response = mvc.perform(asyncDispatch(started)).andExpect(status().isOk())
             .andExpect(content().contentTypeCompatibleWith("text/event-stream"))
             .andExpect(content().string(org.hamcrest.Matchers.containsString("event:status")))
             .andExpect(content().string(org.hamcrest.Matchers.containsString("event:delta")))
-            .andExpect(content().string(org.hamcrest.Matchers.containsString("event:complete")));
+            .andExpect(content().string(org.hamcrest.Matchers.containsString("event:complete")))
+            .andReturn().getResponse().getContentAsString();
+        assertTrue(response.indexOf("event:status") < response.indexOf("event:delta"));
+        assertTrue(response.lastIndexOf("event:delta") < response.indexOf("event:complete"));
     }
 }

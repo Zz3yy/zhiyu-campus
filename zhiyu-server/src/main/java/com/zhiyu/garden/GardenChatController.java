@@ -43,11 +43,11 @@ public class GardenChatController {
     private static final String PROMPT = """
         你是知愈校园·情绪花园的守园人知知，是帮助大学生应对考试压力、开始复习的 AI 助手，不是医生或心理治疗师。
         当前使用有边界的流程：先澄清卡点，再推荐一个低门槛行动，只有用户点击确认才创建任务。
-        你可以调用服务端工具完成工作流：query_garden_state 读取已授权资料，search_knowledge_base 主动检索知识，search_activities 检索受限目录，propose_action 提出一个无副作用的行动。
+        只能调用本轮提供的工具。没有工具时直接返回约定的 JSON，不尝试查询资料或创建任务。
         RECOMMEND 前必须先成功 search_knowledge_base，再 search_activities，再 propose_action。EXPLAIN 必须先检索知识。CLARIFY 和 PAUSE 不检索知识或行动目录；你决定查询词及是否继续检索；每轮最多三次知识检索。
         用户说太难、不想看、没有帮助时，根据明确反馈选择更低认知负荷或不同角度重新检索；保留用户的场景与时间限制，不重复推销被拒绝的内容。
         首次检索无结果时可换一个有依据的查询；仍不适用就如实说明缺口，不编造知识。工具返回分数只表示检索排序，不是心理判断或疗效概率。
-        create_task 需要用户点击确认，聊天中调用它永远不会成功。服务端提供本轮 phase、activityIds、guidance、action 和 reason；保持阶段及行动约束，用1至3句自然中文回应最新消息。
+        创建任务需要用户点击确认。服务端提供本轮 phase、activityIds、guidance、action 和 reason；保持阶段及行动约束，用1至3句自然中文回应最新消息。
         guidance 是本轮沟通意图和本地备用说法，不要照抄。结合最近对话回答，不要每次以“我能理解”开头，不复述已说清的卡点。
         CLARIFY 时只问一个与当前卡点有关的短问题；已说担心学不会，就追问具体内容或困难，不再问用户属于哪类。
         EXPLAIN 时用户主动询问知识：必须调用 search_knowledge_base，依据已审核结果解释原理、适用情境与边界，citationIds 不能为空，activityIds 为空，不创建练习任务。
@@ -140,37 +140,39 @@ public class GardenChatController {
     @PostMapping
     public ApiResponse<Reply> chat(@RequestHeader(value="Authorization", required=false) String auth, @Valid @RequestBody Input input)
             throws com.fasterxml.jackson.core.JsonProcessingException {
-        return processChat(auth, input, ignored -> {});
+        return processChat(auth, input, ignored -> {}, new ChatTiming());
     }
 
     @PostMapping(value="/stream", produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter streamChat(@RequestHeader(value="Authorization", required=false) String auth, @Valid @RequestBody Input input) {
+        ChatTiming timing = new ChatTiming();
         GardenState garden = own(auth);
         if (input.entryId() != null && !input.entryId().isBlank()) findEntry(garden, input.entryId());
         SseEmitter emitter = new SseEmitter(115_000L);
         try {
+            timing.queued();
             chatStreamExecutor.execute(() -> {
+                timing.started();
                 try {
                     sendStreamEvent(emitter, "status", Map.of("message", input.cloudConsent() ? "已收到，正在整理你的复习卡点。" : "已收到，正在准备本地引导。"));
                     var response = processChat(auth, input, message -> {
                         try { sendStreamEvent(emitter, "status", Map.of("message", message)); }
                         catch (IOException error) { throw new UncheckedIOException(error); }
-                    });
+                    }, timing);
+                    timing.replyReady();
                     Reply reply = response.data();
                     int[] codePoints = reply.text().codePoints().toArray();
                     for (int offset = 0; offset < codePoints.length; offset += 16) {
                         StringBuilder chunk = new StringBuilder();
                         for (int index = offset; index < Math.min(offset + 16, codePoints.length); index++) chunk.appendCodePoint(codePoints[index]);
                         sendStreamEvent(emitter, "delta", Map.of("text", chunk.toString()));
-                        if (offset + 16 < codePoints.length) Thread.sleep(24);
+                        if (offset == 0) timing.firstDelta();
                     }
                     sendStreamEvent(emitter, "complete", reply);
+                    log.info("Chat stream completed phase={} source={} {}", reply.phase(), reply.source(), timing.stats());
                     emitter.complete();
                 } catch (UncheckedIOException error) {
                     emitter.complete();
-                } catch (InterruptedException error) {
-                    Thread.currentThread().interrupt();
-                    sendStreamFailure(emitter, "对话流已中断，请重试。", 503);
                 } catch (Exception error) {
                     String message = error instanceof ResponseStatusException status && status.getReason() != null
                         ? status.getReason() : "暂时无法完成聊天请求，请稍后重试。";
@@ -195,7 +197,7 @@ public class GardenChatController {
         emitter.complete();
     }
 
-    private ApiResponse<Reply> processChat(String auth, Input input, java.util.function.Consumer<String> progress)
+    private ApiResponse<Reply> processChat(String auth, Input input, java.util.function.Consumer<String> progress, ChatTiming timing)
             throws com.fasterxml.jackson.core.JsonProcessingException {
         String owner = GardenController.credential(auth);
         GardenState garden = own(auth);
@@ -234,7 +236,7 @@ public class GardenChatController {
         StudyAgentPolicy.searchCandidates(input.text(), input.history(), feedback, 3).forEach(a -> allowed.add(a.id()));
         var retrieval = knowledge == null || !knowledgePhase
             ? new KnowledgeBase.Retrieval("disabled", "NOT_USED", List.of())
-            : knowledge.search(sanitize(input.text()), allowed, userFilters);
+            : timing.retrieve(() -> knowledge.search(sanitize(input.text()), allowed, userFilters));
         if (knowledge != null && Set.of("RECOMMEND", "EXPLAIN").contains(plan.phase())
                 && Set.of("NO_APPROVED_CONTENT", "UNAVAILABLE").contains(retrieval.status())) {
             return ApiResponse.success(withRetrieval(localGuide(plan, "暂未检索到已审核的适用依据，本轮使用本地引导、未调用豆包。检索状态：" + retrieval.status(),
@@ -263,7 +265,8 @@ public class GardenChatController {
             messages.add(Map.of("role", message.role(), "content", content));
         }
         messages.add(Map.of("role", "user", "content", sanitize(input.text())));
-        ToolSession toolSession = new ToolSession(garden, input, plan, feedback);
+        ToolSession toolSession = new ToolSession(garden, input, plan, feedback, timing);
+        var tools = StudyAgentTools.definitions(plan.phase(), input.includeGardenContext(), input.includeActionFeedback());
         toolSession.evidence = retrieval.citations();
         toolSession.retrievalRequired = knowledge != null;
         toolSession.filters = userFilters;
@@ -271,18 +274,19 @@ public class GardenChatController {
         if (knowledge != null && knowledgePhase) toolSession.retrievalTrace.add(new KnowledgeBase.Trace("initial", retrieval));
         String failure = "";
         // Leave one configured provider-request budget before starting another model turn.
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1, workflowTimeoutMillis));
+        long deadline = timing.tick() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1, workflowTimeoutMillis));
         int turns = 0;
         for (int turn = 0; turn < 7; turn++) {
-            if (deadline - System.nanoTime() < java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1, requestTimeoutMillis))) {
+            if (deadline - timing.tick() < java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1, requestTimeoutMillis))) {
                 failure = "知识检索工作流达到本轮时间预算，改用本地引导"; break;
             }
             turns++;
             progress.accept(turn == 0 ? "正在等待豆包回应。" : "工具处理完成，正在继续整理回应。");
             String toolChoice = Set.of("RECOMMEND", "EXPLAIN").contains(plan.phase()) && toolSession.trace.isEmpty() ? "required" : "auto";
-            var result = client.completeAgent(messages, StudyAgentTools.definitions(plan.phase()), toolChoice);
+            var result = timing.model(() -> client.completeAgent(messages, tools, toolChoice));
             if (!result.notice().isBlank()) { failure = result.notice(); break; }
             if (!result.toolCalls().isEmpty()) {
+                if (tools.isEmpty()) { failure = "本轮未开放工具，改用本地引导"; break; }
                 if (result.toolCalls().size() > 8) { failure = "模型单轮工具调用过多，改用本地引导"; break; }
                 Map<String,Object> assistant = new LinkedHashMap<>();
                 assistant.put("role", "assistant"); assistant.put("content", result.content());
@@ -295,12 +299,13 @@ public class GardenChatController {
                 for (var call : result.toolCalls()) {
                     toolSession.trace.add(call.name());
                     messages.add(Map.of("role", "tool", "tool_call_id", call.id(),
-                        "content", executeTool(call, toolSession)));
+                        "content", timing.tool(() -> executeTool(call, toolSession))));
                 }
                 progress.accept("已完成本轮工具处理，正在检查下一步。");
                 continue;
             }
             progress.accept("正在校验回复格式、行动和知识来源。");
+            timing.startValidation();
             var parsed = client.parseContent(result.content());
             var answer = parsed.answer();
             if (answer == null) { failure = parsed.notice(); break; }
@@ -392,7 +397,7 @@ public class GardenChatController {
             args.has("emotion") ? args.path("emotion").asText() : null, args.has("scene") ? args.path("scene").asText() : null,
             args.has("cognitive_load") ? args.path("cognitive_load").asText() : null);
         session.filters = session.filters.narrow(requested);
-        var result = knowledge.search(sanitize(args.path("query").asText()), session.allowed, session.filters);
+        var result = session.timing.retrieve(() -> knowledge.search(sanitize(args.path("query").asText()), session.allowed, session.filters));
         session.retrievalTrace.add(new KnowledgeBase.Trace("agent_search_" + session.knowledgeCalls, result));
         // Re-query replaces evidence and invalidates previous proposals: old hits cannot authorize a new plan.
         session.evidence = result.citations(); session.searched = false; session.proposed = null; session.candidates.clear();
@@ -424,7 +429,7 @@ public class GardenChatController {
         final int minuteCeiling = minutes;
         if (session.retrievalRequired) {
             String query = session.input.text() + " " + (session.plan.action() == null ? "复习启动" : session.plan.action().title());
-            var result = knowledge.searchActions(query, session.allowed, session.filters);
+            var result = session.timing.retrieve(() -> knowledge.searchActions(query, session.allowed, session.filters));
             session.retrievalTrace.add(new KnowledgeBase.Trace("action_search", result));
             Map<String, KnowledgeBase.Citation> merged = new LinkedHashMap<>();
             session.evidence.forEach(c -> merged.put(c.id(), c)); result.citations().forEach(c -> merged.put(c.id(), c));
@@ -475,6 +480,7 @@ public class GardenChatController {
     }
 
     private static final class ToolSession {
+        final ChatTiming timing;
         final GardenState garden; final Input input; final StudyAgentPolicy.Plan plan;
         final List<StudyAgentPolicy.Feedback> feedback; final List<String> trace = new ArrayList<>();
         final List<ActivityCatalog.Activity> candidates = new ArrayList<>();
@@ -486,7 +492,8 @@ public class GardenChatController {
         boolean searched, retrievalRequired;
         List<KnowledgeBase.Citation> evidence = List.of();
         ActivityCatalog.Activity proposed; String proposedReason = "";
-        ToolSession(GardenState garden, Input input, StudyAgentPolicy.Plan plan, List<StudyAgentPolicy.Feedback> feedback) {
+        ToolSession(GardenState garden, Input input, StudyAgentPolicy.Plan plan, List<StudyAgentPolicy.Feedback> feedback, ChatTiming timing) {
+            this.timing = timing;
             this.garden = garden; this.input = input; this.plan = plan; this.feedback = feedback;
         }
         String reason(ActivityCatalog.Activity selected) {
