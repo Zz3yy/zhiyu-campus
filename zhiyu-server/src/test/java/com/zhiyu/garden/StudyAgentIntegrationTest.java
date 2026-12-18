@@ -243,4 +243,22 @@ class StudyAgentIntegrationTest {
         assertEquals(1,second.activities().size());assertTrue(second.notice().contains("429"));
         assertFalse(second.notice().contains("synthetic-test-key"));
     }
+    @Test void repeatUsesOnlyConsentedRatingsAndRevocationRestoresTheEmptyBaseline() throws Exception {
+        String request = "上次有帮助，再试一次";
+        var privateCloud = new GardenChatController.Input(request,true,false,false,history);
+        assertEquals("CLARIFY",chat.chat(auth,privateCloud).data().phase());
+        String baseline = received.get();
+        outcome(auth,"exam_outline","DONE",5,null);
+        for (boolean cloud : List.of(false,true)) {
+            var shared = chat.chat(auth,new GardenChatController.Input(request,cloud,false,cloud,history)).data();
+            assertEquals("exam_outline",shared.activities().getFirst().id());
+            assertTrue(shared.recommendationReason().contains("5/5"));
+            var hidden = chat.chat(auth,new GardenChatController.Input(request,cloud,false,false,history,null,true)).data();
+            assertEquals("CLARIFY",hidden.phase());
+            assertNull(hidden.confirmationToken());
+            assertTrue(hidden.recommendationReason().isBlank());
+        }
+        assertEquals(baseline, received.get());
+        assertEquals(1,garden.garden(auth).data().garden().tasks.size());
+    }
 }

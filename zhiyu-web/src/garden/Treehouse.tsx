@@ -76,7 +76,7 @@ function SourceLabels({citations,activitySources}:{citations:Citation[];activity
 }
 type Citation = { id:string; title:string; source:string; content:string; sourceLocator?:string; sourceRelation?:string; boundary:string; version:string; reviewStatus:'PENDING'|'APPROVED'|'REJECTED'; reviewer:string; reviewedAt:string }
 type Reply = { text: string; source: string; notice: string; needHelp: boolean; activities: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
-type Message = { entryId?: string; role: 'user' | 'assistant'; text: string; notice?: string; activities?: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
+type Message = { dismissed?: boolean; entryId?: string; role: 'user' | 'assistant'; text: string; notice?: string; activities?: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
 export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:{onTasks:()=>void;garden:Garden;busy:boolean;onHelp:()=>void;onBreathe:()=>void;onSelect:(id:string)=>void;onAdd:(activity:Activity,entryId?:string,confirmationToken?:string)=>Promise<Garden|null>}) {
   const latest=garden.entries[garden.entries.length-1]
   const [targetId,setTargetId]=useState(latest?.id??'')
@@ -90,6 +90,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
     setError('')
   }
   function actionControls(message:Message,activity:Activity,isLatest:boolean) {
+    if(message.dismissed) return <small role="status">已略过这条建议，没有添加任务。</small>
     if(!isLatest) return <small>先前的建议 · 以最新回复为准</small>
     const disabled=pending||busy||adding
     if(activity.id.startsWith('exam_')) {
@@ -113,7 +114,11 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
       {!added && activity.id.startsWith('exam_') && <div className="adjust-action" role="group" aria-label="调整复习建议">
         <button className="g-text" disabled={disabled||imageBusy} onClick={()=>void send('这一步太难了，能更简单一点吗？')}>太难了，简单点</button>
         <button className="g-text" disabled={disabled||imageBusy} onClick={()=>void send('换一种方法')}>换一种方法</button>
-        <small>调整建议会发送一条消息，只有点击“加入任务簿”才创建任务。</small>
+        <button className="g-text" disabled={disabled||imageBusy} onClick={()=>{
+          setMessages(items=>items.map(item=>item===message?{...item,dismissed:true,confirmationToken:undefined}:item))
+          composer.current?.focus()
+        }}>先不加入</button>
+        <small>调低难度或换方法会发送一条消息。只有点击“加入任务簿”才创建任务。</small>
       </div>}
     </>
   }
@@ -130,6 +135,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
   }
   const [draft,setDraft]=useState(''); const [messages,setMessages]=useState<Message[]>([])
   const [configured,setConfigured]=useState(false); const [cloud,setCloud]=useState(false); const [context,setContext]=useState(false)
+  const [localFeedback,setLocalFeedback]=useState(true)
   const [shareFeedback,setShareFeedback]=useState(false); const [safetyPaused,setSafetyPaused]=useState(false)
   const [pending,setPending]=useState(false); const [error,setError]=useState(''); const [statusKnown,setStatusKnown]=useState(false)
   const [streamText,setStreamText]=useState(''); const [streamStatus,setStreamStatus]=useState('')
@@ -165,7 +171,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
     setFeedback('')
     setMessages(previous=>[...previous,{role:'user',text:submittedText}])
     try {
-      const result=await streamRequest<Reply>('/chat/stream',{text:submittedText,cloudConsent:cloud,includeGardenContext:cloud&&context,includeActionFeedback:cloud&&shareFeedback,entryId:target?.id,history},setStreamStatus,chunk=>setStreamText(previous=>previous+chunk))
+      const result=await streamRequest<Reply>('/chat/stream',{text:submittedText,cloudConsent:cloud,ignoreLocalFeedback:!cloud&&!localFeedback,includeGardenContext:cloud&&context,includeActionFeedback:cloud&&shareFeedback,entryId:target?.id,history},setStreamStatus,chunk=>setStreamText(previous=>previous+chunk))
       if(!alive.current)return
       setMessages(previous=>[...previous,{role:'assistant',entryId:target?.id,text:result.text,notice:result.notice,activities:result.activities,phase:result.phase,recommendationReason:result.recommendationReason,toolTrace:result.toolTrace,confirmationToken:result.confirmationToken,citations:result.citations,activitySources:result.activitySources,retrievalStatus:result.retrievalStatus,retrievalTrace:result.retrievalTrace}])
       if(fromDraft)setDraft('')
@@ -174,7 +180,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
     finally{lock.current=false;if(alive.current){setPending(false);setStreamText('');setStreamStatus('')}}
   }
   return <section className="treehouse"><header><div><Leaf size={20}/><h2>树屋倾诉</h2></div><span>{!statusKnown?'正在检查服务':configured?(cloud?'豆包 · 复习启动助手':'自助引导 · 可启用豆包'):'本地引导 · 未启用豆包'}</span></header>
-    {configured ? <div className="chat-consent">
+    {configured && <div className="chat-consent">
       <label className="consent">
         <input type="checkbox" disabled={pending||imageBusy||adding} checked={cloud} onChange={e=>{
           setCloud(e.target.checked);setContext(false);setShareFeedback(false);resetConversation()
@@ -193,10 +199,16 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
           允许使用近期行动反馈：近七天最多 8 条复习行动的类型、完成或跳过、难度和帮助评分。
         </label>
       </div>
-      <p>切换选项会清空本页对话和草稿。关闭后停止发送新内容，已发送的数据无法撤回。留存以方舟服务条款为准。本地引导会参考行动反馈，不外发。</p>
-    </div> : <details className="local-boundary">
-      <summary><ShieldCheck size={16}/>本地引导会用到哪些记录？</summary>
-      <p>只在本服务内使用本次对话和近七天最多 8 条复习行动反馈，不发送给外部模型。包括完成或跳过、难度和帮助评分，不含植物笔记或自定义任务。</p>
+      <p>切换选项会清空本页对话和草稿。关闭后停止发送新内容，已发送的数据无法撤回。留存以方舟服务条款为准。</p>
+    </div>}
+    {!cloud && <details className="local-boundary">
+      <summary><ShieldCheck size={16}/>本地引导 · {localFeedback?'参考近期行动反馈':'仅用本次对话'}</summary>
+      <label className="consent">
+        <input type="checkbox" disabled={pending||imageBusy||adding} checked={localFeedback}
+          onChange={e=>{setLocalFeedback(e.target.checked);resetConversation()}}/>
+        在本页参考近七天的复习行动反馈
+      </label>
+      <p>最多参考 8 条行动的类型、完成或跳过、难度和帮助评分。只在本服务内使用，不发送给外部模型。切换会清空本页对话和草稿，保留任务记录。重新进入树屋时默认开启。</p>
     </details>}
     <div className="treehouse-target">{target?<><label htmlFor="treehouse-plant">推荐行动关联的植物</label><select id="treehouse-plant" value={target.id} disabled={pending||busy||adding} onChange={e=>selectPlant(e.target.value)}>{[...garden.entries].reverse().map(entry=><option key={entry.id} value={entry.id}>{plantInfo(entry.plant).name} · {entry.date} · {entry.note.slice(0,30)||'这份感受'}</option>)}</select><p className="muted-copy">完成行动后，这株植物会成长；跳过不会扣减成长。此选择只用于关联任务。</p></>:<p className="muted-copy">还没有情绪植物。推荐行动会独立加入任务簿；播种后，可以为植物添加行动。</p>}</div>
     {feedback&&<p className="form-feedback" role="status">{feedback}</p>}

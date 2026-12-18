@@ -15,6 +15,13 @@ final class StudyAgentPolicy {
         }
         Plan(String phase, ActivityCatalog.Activity action, String guidance) { this(phase, action, guidance, ""); }
         List<ActivityCatalog.Activity> activities() { return action == null ? List.of() : List.of(action); }
+        String reasonFor(ActivityCatalog.Activity selected) {
+            return selected == null ? reason : constraints + actionReason(selected);
+        }
+        List<ActivityCatalog.Activity> candidates(int minutes) {
+            int ceiling = minutes <= 0 ? 3 : Math.min(minutes, 3);
+            return options.stream().filter(a -> a.minutes() <= ceiling).limit(3).toList();
+        }
         List<String> activityIds() { return action == null ? List.of() : List.of(action.id()); }
     }
 
@@ -37,7 +44,7 @@ final class StudyAgentPolicy {
     }
 
     static Plan decide(String text, List<GardenChatController.Message> history, List<Feedback> feedback) {
-        if (text.matches("(?s).*(先不安排|不想做任务|不要推荐|不需要建议|不想复习|想先休息|想休息|暂时不做|先不做|不想做了).*"))
+        if (text.matches("(?s).*(先不安排|不想做任务|不要推荐|不需要建议|不想复习|想先休息|想休息|暂时不做|先不做|不想做了|先不加入|先停一下).*"))
             return new Plan("PAUSE", null, "可以，先不安排任务。等你想继续时再说，不会自动添加任务。");
         if (text.matches("(?s).*(什么是|为什么|解释一下|介绍一下|讲讲).*(执行意图|灾难化|自我关怀|间隔重复|提取练习|番茄钟|费曼|完美主义|学习方法).*"))
             return new Plan("EXPLAIN", null, "这个问题需要有依据的说明；目前没有适用的已审核资料，可以先说明你想了解哪一部分。", "");
@@ -53,7 +60,8 @@ final class StudyAgentPolicy {
             }
         }
         boolean change = wantsAlternative(text);
-        boolean repeat = !change && text.matches("(?s).*(再做一次|再来一次|还是上次|继续上次|就做刚才|重复刚才).*");
+        boolean repeat = !change && !wantsSimpler(text)
+            && text.matches("(?s).*(再做一次|再来一次|再试一次|还是上次|继续上次|就做刚才|重复刚才).*");
         List<String> shown = shownActions(history);
         String previous = shown.isEmpty() ? null : shown.getLast();
         boolean simpler = previous != null && wantsSimpler(text);
@@ -105,46 +113,59 @@ final class StudyAgentPolicy {
         if (simpler) effortCeiling = Math.min(effortCeiling, EFFORT.indexOf(previous));
         if (change || simpler) avoid.addAll(shown);
         else if (!repeat && previous != null) avoid.add(previous);
-        Integer requested = KnowledgeBase.userFilters(history, text).timeLimit();
+        var filters = KnowledgeBase.userFilters(history, text);
+        Integer requested = filters.timeLimit();
         int budget = requested == null ? 0 : requested;
         final int minutes = budget == 0 ? 3 : budget;
         final int ceiling = effortCeiling;
         List<ActivityCatalog.Activity> eligible = ranking.stream()
             .filter(id -> !avoid.contains(id) && EFFORT.indexOf(id) < ceiling)
-            .map(id -> ActivityCatalog.STUDY.stream().filter(a -> a.id().equals(id)).findFirst().orElseThrow())
+            .map(StudyAgentPolicy::activity)
             .filter(a -> a.minutes() <= minutes).toList();
+        // “刚才” refers to a card. “上次” requires an actual outcome, never an assistant message.
+        String repeatId = null;
+        if (repeat) {
+            var target = repeatTarget(text, previous, latestByAction);
+            if (target == null) return new Plan("CLARIFY", null,
+                "我还不能确定你想重复哪一步。可以说说眼前的卡点和能用的时间，我再帮你选。");
+            if (eligible.stream().noneMatch(a -> a.id().equals(target))) return new Plan("CLARIFY", null,
+                "这一步和当前的限制或反馈有冲突。想换个方法，还是先停一下？");
+            repeatId = target;
+        }
         if (eligible.isEmpty() && (simpler || earlierReduction)) return new Plan("CLARIFY", null,
             "暂时没有更轻的步骤了。可以先停一下，或者告诉我，刚才哪一步最费力？");
         if (eligible.isEmpty()) return new Plan("CLARIFY", null, change
             ? "这几种小行动都没对上你的需要，我先不重复推了。是步骤本身不适合，还是你更需要把眼前的事情排个先后？"
             : "现有的小行动可能仍然太费力，我先不增加任务。你更想调整哪一步，还是先暂停？");
-        String repeatId = previous != null ? previous : latest != null ? latest.activityId() : null;
         String completedId = latest != null && "DONE".equals(latest.status()) ? latest.activityId() : null;
-        // Prefer a relevant alternative after completion, but do not force a harder action just for novelty.
-        var action = repeat
-            ? eligible.stream().filter(a -> a.id().equals(repeatId)).findFirst().orElse(eligible.getFirst())
+        var action = repeat ? activity(repeatId)
             : eligible.stream().filter(a -> !a.id().equals(completedId)).findFirst().orElse(eligible.getFirst());
-        String reason = switch (action.id()) {
-            case "exam_open" -> "只做到打开资料就停，不要求马上阅读，准备动作也可以是这次的起点。";
-            case "exam_outline" -> "先从目录里定位一个小节，缩小需要面对的范围。";
-            case "exam_question" -> "用一道熟悉题找回切入点，只读题干和条件，不要求解完。";
-            default -> "直接接触一小段内容，让这次开始落在具体材料上，不要求读完整章。";
+        String constraints = switch (contextBlocker) {
+            case "URGENT" -> "担心来不及，可以先做一小步。";
+            case "FEAR" -> "担心学不会时，先把目标放在接触材料上。";
+            case "OVERWHELMED" -> "资料太多或任务太大时，先缩小范围。";
+            case "START" -> "不知道从哪里开始时，先定一个起点。";
+            case "TIRED" -> "精力有限时，做一步就可以停。";
+            default -> "";
         };
-        String constraints = "";
-        if (simpler) constraints = "你觉得上一步太难，这次少做一点。";
-        else if (earlierReduction) constraints = "按你刚才的要求，继续减少步骤。";
-        else if (change && !shown.isEmpty()) constraints = "这次避开刚才展示过的方案。";
-        else if ("URGENT".equals(contextBlocker)) constraints = "你担心来不及，先选一个能马上开始的步骤。";
-        if (latest != null) {
-            String title = ActivityCatalog.STUDY.stream().filter(a -> a.id().equals(latest.activityId()))
-                .map(ActivityCatalog.Activity::title).findFirst().orElse("上次的行动");
-            if ("TOO_HARD".equals(latest.feedback())) constraints += "上次你觉得「" + title + "」太难，这次降低门槛。";
-            else if (unhelpful(latest)) constraints += "根据上次的反馈，这次避开「" + title + "」。";
-            else if ("SKIPPED".equals(latest.status())) constraints += "上次跳过的原因不作推断，这次先换个起点。";
-            else if ("DONE".equals(latest.status()) && latest.helpfulScore() == null) constraints += "上次完成但未评分，不推断效果。";
-            else if (repeat && action.id().equals(latest.activityId()) && latest.helpfulScore() != null)
-                constraints += "你想再试一次，上次给这项行动的帮助度是 " + latest.helpfulScore() + "/5。";
+        if (simpler) constraints += "你觉得上一步太难，这次少做一点。";
+        else if (earlierReduction) constraints += "保留刚才降低难度的要求。";
+        if (change && !shown.isEmpty()) constraints += "这次避开刚才展示过的方案。";
+        if (repeat) {
+            Feedback outcome = latestByAction.get(repeatId);
+            if (outcome != null && outcome.helpfulScore() != null)
+                constraints += "你想再试一次，这项行动最近的帮助评分是 " + outcome.helpfulScore() + "/5。";
+            else constraints += "按你的要求，再试这一步。";
+        } else {
+            constraints += feedbackReason(latest, latestByAction.get(ranking.getFirst()));
         }
+        if (filters.scene() != null) constraints += switch (filters.scene()) {
+            case "dormitory" -> "按宿舍场景筛选。";
+            case "library" -> "按图书馆场景筛选。";
+            case "classroom" -> "按教室场景筛选。";
+            default -> "";
+        };
+        if (filters.cognitiveLoad() != null && !simpler && !earlierReduction) constraints += "优先减轻阅读负担。";
         if (budget > 0) constraints += "这一步在你愿意花的 " + budget + " 分钟内。";
         String guidance;
         if (simpler) guidance = "那就再缩小一步。看看这个起点合不合适，随时可以停下。";
@@ -162,16 +183,52 @@ final class StudyAgentPolicy {
         // Use exactly the same eligible set for local guidance, retrieval and tool proposals.
         var options = new ArrayList<ActivityCatalog.Activity>();
         options.add(action);
-        if (!repeat || !action.id().equals(repeatId)) {
+        if (!repeat) {
             ActivityCatalog.STUDY.stream().filter(eligible::contains)
                 .filter(a -> !a.equals(action) && !shown.contains(a.id())).forEach(options::add);
         }
-        return new Plan("RECOMMEND", action, guidance, constraints + reason, List.copyOf(options), constraints);
+        return new Plan("RECOMMEND", action, guidance, constraints + actionReason(action), List.copyOf(options), constraints);
     }
 
     static List<ActivityCatalog.Activity> searchCandidates(String text, List<GardenChatController.Message> history, List<Feedback> feedback, int minutes) {
-        int ceiling = minutes <= 0 ? 3 : Math.min(minutes, 3);
-        return decide(text, history, feedback).options().stream().filter(a -> a.minutes() <= ceiling).limit(3).toList();
+        return decide(text, history, feedback).candidates(minutes);
+    }
+
+    private static String repeatTarget(String text, String previous, Map<String, Feedback> outcomes) {
+        if (text.contains("刚才")) return previous;
+        if (text.contains("有帮助") || text.contains("有效果")) {
+            return outcomes.values().stream().filter(f -> "DONE".equals(f.status())
+                    && f.helpfulScore() != null && f.helpfulScore() >= 4)
+                .map(Feedback::activityId).findFirst().orElse(null);
+        }
+        if (previous != null && !text.contains("上次") && !text.contains("之前")) return previous;
+        return outcomes.values().stream().filter(f -> "DONE".equals(f.status()))
+            .map(Feedback::activityId).findFirst().orElse(null);
+    }
+
+    private static String feedbackReason(Feedback latest, Feedback preferred) {
+        if (latest == null) return "";
+        if ("TOO_HARD".equals(latest.feedback()))
+            return "上次你觉得「" + activity(latest.activityId()).title() + "」太难，这次降低门槛。";
+        if (preferred != null && (unhelpful(preferred) || "TOO_HARD".equals(preferred.feedback())))
+            return "根据近期反馈，这次避开「" + activity(preferred.activityId()).title() + "」。";
+        if (unhelpful(latest)) return "根据上次的反馈，这次避开「" + activity(latest.activityId()).title() + "」。";
+        if ("SKIPPED".equals(latest.status())) return "上次跳过的原因不作推断，这次先换个起点。";
+        if (latest.helpfulScore() == null) return "上次完成但未评分，不推断效果。";
+        return "";
+    }
+
+    private static ActivityCatalog.Activity activity(String id) {
+        return ActivityCatalog.STUDY.stream().filter(a -> a.id().equals(id)).findFirst().orElseThrow();
+    }
+
+    private static String actionReason(ActivityCatalog.Activity action) {
+        return switch (action.id()) {
+            case "exam_open" -> "只做到打开资料就停，不要求马上阅读，准备动作也可以是这次的起点。";
+            case "exam_outline" -> "先从目录里定位一个小节，缩小需要面对的范围。";
+            case "exam_question" -> "用一道熟悉题找回切入点，只读题干和条件，不要求解完。";
+            default -> "直接接触一小段内容，让这次开始落在具体材料上，不要求读完整章。";
+        };
     }
 
     private static String variant(List<GardenChatController.Message> history, String first, String second) {
@@ -179,10 +236,10 @@ final class StudyAgentPolicy {
         return previousText.equals(first) ? second : first;
     }
     private static boolean wantsSimpler(String text) {
-        return text.contains("太难了") || text.contains("更简单") || text.contains("再简单一点");
+        return text.contains("太难") || text.contains("更简单") || text.contains("再简单一点");
     }
     private static boolean wantsAlternative(String text) {
-        return text.matches("(?s).*(别的办法|其他办法|其它办法|其他方法|换个|换一个|换一种|换种|不合适|没用|没有帮助|已经做过|做过了|不要这个|别再推荐|别重复).*");
+        return text.matches("(?s).*(别的办法|其他办法|其它办法|其他方法|换方法|换个|换一个|换一种|换种|不合适|没用|没有帮助|已经做过|做过了|不要这个|别再推荐|别重复).*");
     }
     private static List<String> shownActions(List<GardenChatController.Message> history) {
         List<String> shown = new ArrayList<>();

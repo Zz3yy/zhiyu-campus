@@ -84,7 +84,10 @@ public class GardenChatController {
     }
     public record Input(@NotBlank @Size(max=1000) String text, boolean cloudConsent, boolean includeGardenContext,
                         boolean includeActionFeedback, @NotNull @Size(max=12) List<@NotNull @Valid Message> history,
-                        @Size(max=80) String entryId) {
+                        @Size(max=80) String entryId, boolean ignoreLocalFeedback) {
+        public Input(String text, boolean cloudConsent, boolean includeGardenContext, boolean includeActionFeedback, List<Message> history, String entryId) {
+            this(text, cloudConsent, includeGardenContext, includeActionFeedback, history, entryId, false);
+        }
         public Input(String text, boolean cloudConsent, boolean includeGardenContext, List<Message> history) {
             this(text, cloudConsent, includeGardenContext, false, history, null);
         }
@@ -206,23 +209,23 @@ public class GardenChatController {
             .map(Message::text).reduce("", (a,b) -> a + "\n" + b);
         if (RISK.matcher(riskText).find()) return ApiResponse.success(help());
         // Do not leak feedback indirectly through a locally selected plan in cloud mode without consent.
-        var feedback = !input.cloudConsent() || input.includeActionFeedback()
+        boolean useFeedback = input.cloudConsent() ? input.includeActionFeedback() : !input.ignoreLocalFeedback();
+        var feedback = useFeedback
             ? StudyAgentPolicy.recentFeedback(garden, clock.instant()) : List.<StudyAgentPolicy.Feedback>of();
         var plan = StudyAgentPolicy.decide(input.text(), input.history(), feedback);
         var userFilters = KnowledgeBase.userFilters(input.history(), input.text());
         if (knowledge != null && plan.action() != null) {
-            String originalId = plan.action().id();
-            var source = knowledge.reviewQueue().stream().filter(d -> d.activityId().equals(originalId)).findFirst();
-            if (source.isPresent() && !userFilters.accepts(source.get())) {
-                var candidates = StudyAgentPolicy.searchCandidates(input.text(), input.history(), feedback, userFilters.timeLimit() == null ? 3 : Math.min(3, userFilters.timeLimit()));
-                var alternative = candidates.stream().filter(a -> knowledge.reviewQueue().stream().anyMatch(d -> d.activityId().equals(a.id()) && userFilters.accepts(d))).findFirst();
-                if (alternative.isEmpty()) return ApiResponse.success(new Reply("当前时间或场景不适合目录中的复习行动，可以先停下；不必勉强开始。", "fallback", "未找到符合你明确限制的行动。", false, List.of(), "PAUSE", ""));
-                plan = new StudyAgentPolicy.Plan(plan.phase(), alternative.get(), "我们把起点缩小到你愿意尝试的范围。", "根据你明确提供的时间、场景与负担调整。");
-            }
+            var options = plan.options().stream().filter(a -> knowledge.reviewQueue().stream()
+                .anyMatch(d -> d.activityId().equals(a.id()) && userFilters.accepts(d))).toList();
+            if (options.isEmpty()) return ApiResponse.success(new Reply("当前时间或场景不适合目录中的复习行动，可以先停下；不必勉强开始。", "fallback", "未找到符合你明确限制的行动。", false, List.of(), "PAUSE", ""));
+            var selected = options.getFirst();
+            plan = new StudyAgentPolicy.Plan(plan.phase(), selected, plan.guidance(), plan.reasonFor(selected), options, plan.constraints());
         }
         if (!input.cloudConsent()) {
             progress.accept("正在整理本地引导。");
-            return ApiResponse.success(localGuide(plan, "当前使用本地引导；会参考近期复习行动反馈，内容未发送给豆包。", List.of(), owner, input.entryId()));
+            return ApiResponse.success(localGuide(plan, useFeedback
+                ? "当前使用本地引导；会参考近期复习行动反馈，内容未发送给豆包。"
+                : "本地引导仅使用本次对话，不参考行动反馈，内容未发送给豆包。", List.of(), owner, input.entryId()));
         }
         if (!client.configured()) {
             progress.accept("豆包未启用，正在整理本地引导。");
@@ -233,7 +236,7 @@ public class GardenChatController {
 
         boolean knowledgePhase = Set.of("RECOMMEND", "EXPLAIN").contains(plan.phase());
         Set<String> allowed = new HashSet<>();
-        StudyAgentPolicy.searchCandidates(input.text(), input.history(), feedback, 3).forEach(a -> allowed.add(a.id()));
+        plan.candidates(3).forEach(a -> allowed.add(a.id()));
         var retrieval = knowledge == null || !knowledgePhase
             ? new KnowledgeBase.Retrieval("disabled", "NOT_USED", List.of())
             : timing.retrieve(() -> knowledge.search(sanitize(input.text()), allowed, userFilters));
@@ -329,7 +332,7 @@ public class GardenChatController {
             }
             return ApiResponse.success(withRetrieval(new Reply(answer.reply(), "doubao",
                 "豆包生成回复 · 服务端工具调用已校验 · AI 内容可能有误，不替代专业支持", false,
-                selected == null ? List.of() : List.of(selected), plan.phase(), toolSession.reason(selected), List.copyOf(toolSession.trace),
+                selected == null ? List.of() : List.of(selected), plan.phase(), plan.reasonFor(selected), List.copyOf(toolSession.trace),
                 issueConfirmation(owner, selected, input.entryId()), citations,
                 sources(selected == null ? List.of() : List.of(selected)), retrieval.mode() + ":" + retrieval.status()), toolSession.retrievalTrace));
         }
@@ -438,7 +441,7 @@ public class GardenChatController {
         Set<String> avoid = new HashSet<>();
         for (var node : args.path("avoidActivityIds")) if (node.isTextual()) avoid.add(node.asText());
         session.candidates.clear();
-        StudyAgentPolicy.searchCandidates(session.input.text(), session.input.history(), session.feedback, minutes).stream()
+        session.plan.candidates(minutes).stream()
             .filter(activity -> activity.minutes() <= minuteCeiling)
             .filter(activity -> !avoid.contains(activity.id()) || activity.id().equals(session.plan.action() == null ? "" : session.plan.action().id()))
             .filter(activity -> !session.retrievalRequired || session.evidence.stream().anyMatch(c -> c.activityId().equals(activity.id())))
@@ -459,7 +462,8 @@ public class GardenChatController {
         if (reason.isBlank() || reason.length() > 240 || RISK.matcher(reason).find()
                 || reason.matches("(?s).*(诊断|治愈|小时|第二个任务|自动添加).*"))
             return mapper.writeValueAsString(Map.of("ok", false, "reason", "reason_failed_policy"));
-        session.proposed = activity; session.proposedReason = reason;
+        // Model prose cannot establish prior outcomes. Build the visible reason from the selected catalog action.
+        session.proposed = activity;
         List<String> citationIds = session.evidence.stream().filter(citation -> citation.activityId().equals(activity.id()))
             .map(KnowledgeBase.Citation::id).distinct().limit(3).toList();
         return mapper.writeValueAsString(Map.of("ok", true, "activity", activity, "citationIds", citationIds,
@@ -491,13 +495,10 @@ public class GardenChatController {
         boolean knowledgeSearched;
         boolean searched, retrievalRequired;
         List<KnowledgeBase.Citation> evidence = List.of();
-        ActivityCatalog.Activity proposed; String proposedReason = "";
+        ActivityCatalog.Activity proposed;
         ToolSession(GardenState garden, Input input, StudyAgentPolicy.Plan plan, List<StudyAgentPolicy.Feedback> feedback, ChatTiming timing) {
             this.timing = timing;
             this.garden = garden; this.input = input; this.plan = plan; this.feedback = feedback;
-        }
-        String reason(ActivityCatalog.Activity selected) {
-            return proposedReason.isBlank() || selected == null ? plan.reason() : plan.constraints() + proposedReason;
         }
     }
 

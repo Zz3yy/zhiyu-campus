@@ -110,7 +110,7 @@ class HybridKnowledgeTest {
                 if (++calls == 1) return new AgentResult("", List.of(
                     new ToolCall("k", "search_knowledge_base", "{\"query\":\"太难 降低认知负担\",\"time_limit\":5,\"cognitive_load\":\"medium\"}"),
                     new ToolCall("s", "search_activities", "{\"blocker\":\"START\",\"minutes\":3}"),
-                    new ToolCall("p", "propose_action", "{\"activityId\":\"exam_open\",\"reason\":\"先减少阅读负担。\"}")), "");
+                    new ToolCall("p", "propose_action", "{\"activityId\":\"exam_open\",\"reason\":\"你上次给了5分，适合做题。\"}")), "");
                 return new AgentResult("{\"reply\":\"可以只保留更轻的起点，也可以停下。\",\"needHelp\":false,\"phase\":\"RECOMMEND\",\"activityIds\":[\"exam_open\"],\"citationIds\":[\"activity-exam_open\"]}", List.of(), "");
             }
         };
@@ -120,6 +120,10 @@ class HybridKnowledgeTest {
             new GardenChatController.Message("assistant", "试试读一段", "exam_paragraph"));
         var reply = chat.chat(auth, new GardenChatController.Input("太难了，我不想看", true, false, history)).data();
         assertEquals("doubao", reply.source(), reply.notice());
+        assertFalse(reply.recommendationReason().contains("5分"));
+        assertTrue(reply.recommendationReason().contains("打开资料"));
+        assertTrue(reply.recommendationReason().contains("宿舍"));
+        assertTrue(reply.recommendationReason().contains("2 分钟"));
         assertTrue(reply.retrievalTrace().stream().allMatch(t -> t.result().filters().timeLimit() == 2
             && t.result().filters().cognitiveLoad().equals("very_low") && t.result().filters().scene().equals("dormitory")));
         assertTrue(garden.garden(auth).data().garden().tasks.isEmpty()); assertNotNull(reply.confirmationToken());

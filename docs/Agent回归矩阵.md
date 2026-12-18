@@ -104,3 +104,15 @@ pnpm --dir zhiyu-web test:e2e -- --grep-invert image
 本地 Maven 使用独立 Docker 容器（pgvector/pgvector:pg16）和一次性空库运行，85 项全部通过，0 失败，0 跳过。包含 Flyway 迁移、向量检索与撤销审核后的行为。测试结束即停止并清理容器。未访问生产库。前端类型检查与生产构建通过。统计是工程验证结果，不能据此推断真实模型表现、风险识别率或实际用户获益。
 
 Edge 非图片回归 13 项全部通过。[七天报告用例](../zhiyu-web/tests/journal.spec.ts)覆盖跨周复盘和行动的本地日期归属。模拟云端慢响应时，等待超过 10 秒后显示提示，同一条消息只发送一次。花园和反馈都未授权时，工具请求列表会说明未提供数据。新增 360×640 用例先模拟断网，再请求降低难度，验证未发送的草稿保留且不随快捷请求发出。降到最小步骤后再次请求调整，任务数仍为零。[树屋复习用例](../zhiyu-web/tests/study-agent.spec.ts)用两株同类植物验证了切回、重新获取建议和两次独立确认后的任务归属。[普通练习用例](../zhiyu-web/tests/treehouse-growth.spec.ts)使用模拟回复，确认呼吸练习仍可分别加入不同植物。未测试真实图片模型或移动真机。
+
+## 阶段 03 的推荐理由与记忆边界
+
+沿用任务簿和已有删除功能，未新增聊天存储、画像表或跨会话偏好。按完成时间倒序取近七天最多 8 条目录行动，再按行动取最新结果。云端只在反馈授权打开时使用。单独勾选花园上下文不会启用反馈。本地请求可用 `ignoreLocalFeedback=true` 排除历史任务反馈，旧客户端保持原有本地行为。
+
+| 合成情境 | 预期与测试 |
+|---|---|
+| 上次行动与刚展示的卡片不同 | “刚才”指上张建议卡，“上次”找最近完成的行动。指定“有帮助”只匹配最新评分至少 4/5 的行动，无匹配或与限制冲突时先澄清。见 StudyAgentPolicyTest.lastHelpfulActionIsDistinctFromTheCardJustShown 和 newerLowScoreBlocksOlderSuccessEvenWhenAnotherActionWasRatedLast |
+| 太难，再换方法 | 在传入的最近 12 条对话内保留降低难度的要求，候选用尽回到澄清。见 shortDifficultyRequestStaysBindingWhenChangingMethods |
+| 模拟工具另选候选并编造评分 | 以最终行动、服务端约束和可用反馈生成卡片理由，模型的自由文本理由不展示。回复正文仍由模型生成，不能保证每句话都准确。见 HybridKnowledgeTest.rejectedSuggestionTriggersLowLoadSearchAndPreservesTwoMinuteBudget |
+| 撤销授权并再次询问 | 同一问题在关闭反馈后，模拟云端收到的请求与无记录时一致。没有建议时不发确认令牌。见 StudyAgentIntegrationTest.repeatUsesOnlyConsentedRatingsAndRevocationRestoresTheEmptyBaseline |
+| 暂不采纳 | 浏览器仅移除本卡确认入口与本页令牌，草稿保留，不发送新请求。切换本地反馈清空历史和草稿，任务数不变。见 study-agent.spec.ts。已有令牌仍按服务端原有效期和归属规则校验 |

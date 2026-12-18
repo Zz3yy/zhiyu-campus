@@ -267,3 +267,35 @@ test('a study suggestion stays with its original plant until the user requests a
     expect((await read()).tasks.map((task:{entryId:string})=>task.entryId)).toEqual([second.id,first.id])
   } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
 })
+
+test('local feedback can be switched off and dismissing a card sends nothing',async({page})=>{
+  const headers=await enter(page)
+  const bodies:Array<Record<string,unknown>>=[]
+  page.on('request',r=>{if(r.url()===base+'/chat/stream')bodies.push(r.postDataJSON())})
+  try {
+    await page.setViewportSize({width:360,height:640})
+    const created=await page.request.post(base+'/tasks',{headers,data:{activityId:'exam_outline'}})
+    const id=(await created.json()).data.tasks[0].id
+    expect((await page.request.put(base+'/tasks/'+id,{headers,data:{status:'DONE',helpfulScore:5}})).ok()).toBeTruthy()
+    await openChat(page)
+    await send(page,'准备复习')
+    await send(page,'上次有帮助，再试一次')
+    await expect(page.locator('.study-action-reason')).toContainText('5/5')
+    await page.getByLabel('想说的话').fill('未发送的文字')
+    await page.getByRole('button',{name:'先不加入'}).click()
+    await expect(page.getByText('已略过这条建议，没有添加任务。')).toBeVisible()
+    await expect(page.getByLabel('想说的话')).toHaveValue('未发送的文字')
+    await expect(page.getByRole('button',{name:/加入任务簿：/})).toHaveCount(0)
+    expect(bodies).toHaveLength(2)
+    await page.locator('.local-boundary summary').click()
+    await page.getByRole('checkbox',{name:/在本页参考/}).uncheck()
+    await expect(page.locator('.tree-message')).toHaveCount(0)
+    await expect(page.getByLabel('想说的话')).toHaveValue('')
+    await send(page,'准备复习')
+    expect(bodies.at(-1)).toMatchObject({history:[],ignoreLocalFeedback:true,cloudConsent:false})
+    await send(page,'上次有帮助，再试一次')
+    await expect(page.locator('.tree-message.guide').last()).toContainText('不能确定')
+    await expect(page.locator('.study-action-card')).toHaveCount(0)
+    expect((await (await page.request.get(base,{headers})).json()).data.garden.tasks).toHaveLength(1)
+  } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
+})

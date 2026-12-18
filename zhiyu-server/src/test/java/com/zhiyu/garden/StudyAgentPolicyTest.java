@@ -148,4 +148,42 @@ class StudyAgentPolicyTest {
             new GardenChatController.Message("user","换一个"),new GardenChatController.Message("assistant","新方案","exam_paragraph"));
         assertNotEquals("exam_question",StudyAgentPolicy.decide("担心学不会",history,feedback).action().id());
     }
+    @Test void lastHelpfulActionIsDistinctFromTheCardJustShown() {
+        var history = new ArrayList<>(HISTORY);
+        history.add(new GardenChatController.Message("assistant", "刚展示", "exam_question"));
+        var ratings = List.of(new StudyAgentPolicy.Feedback("exam_outline","DONE",4,null),
+            new StudyAgentPolicy.Feedback("exam_outline","SKIPPED",null,"TOO_HARD"));
+        var repeat = StudyAgentPolicy.decide("上次有帮助，想再试一次", history, ratings);
+        assertEquals("exam_outline", repeat.action().id());
+        assertTrue(repeat.reason().contains("4/5"));
+        assertEquals(repeat.activities(), repeat.options());
+        var shown = StudyAgentPolicy.decide("就做刚才那个", history, ratings);
+        assertEquals("exam_question", shown.action().id());
+        assertFalse(shown.reason().contains("4/5"));
+        assertEquals("CLARIFY", StudyAgentPolicy.decide("上次有帮助，再来一次", history, List.of()).phase());
+        assertEquals("CLARIFY", StudyAgentPolicy.decide("还是上次，只有一分钟", HISTORY,
+            List.of(new StudyAgentPolicy.Feedback("exam_question","DONE",5,null))).phase());
+    }
+    @Test void newerLowScoreBlocksOlderSuccessEvenWhenAnotherActionWasRatedLast() {
+        var ratings = List.of(new StudyAgentPolicy.Feedback("exam_question","DONE",3,null),
+            new StudyAgentPolicy.Feedback("exam_outline","DONE",1,null),
+            new StudyAgentPolicy.Feedback("exam_outline","DONE",5,null));
+        var result = StudyAgentPolicy.decide("之前有帮助的再做一次", HISTORY, ratings);
+        assertEquals("CLARIFY", result.phase());
+        assertTrue(result.options().isEmpty());
+        var next = StudyAgentPolicy.decide("资料太多", HISTORY, ratings);
+        assertTrue(next.reason().contains("资料太多"));
+        assertTrue(next.reason().contains("打开资料，只看复习目录"));
+        assertFalse(next.reason().contains("5/5"));
+    }
+    @Test void shortDifficultyRequestStaysBindingWhenChangingMethods() {
+        var history = new ArrayList<>(HISTORY);
+        history.add(new GardenChatController.Message("assistant","读一段","exam_paragraph"));
+        history.add(new GardenChatController.Message("user","太难"));
+        history.add(new GardenChatController.Message("assistant","看目录","exam_outline"));
+        var changed = StudyAgentPolicy.decide("换方法", history, List.of());
+        assertEquals("exam_open", changed.action().id());
+        assertEquals(changed.activities(), changed.options());
+        assertTrue(changed.reason().contains("避开"));
+    }
 }
