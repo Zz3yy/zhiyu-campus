@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>知愈校园 · 分歧裁决</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.65 Helvetica,Arial,sans-serif;margin:auto;max-width:1040px;padding:24px;color:#181818;accent-color:#002FA7}
+h1,#status,small{color:#002FA7}h2{font-size:20px}label{display:block;padding:12px 0;border-top:1px solid #ddd;overflow-wrap:anywhere}
+input,button,textarea{font:inherit;max-width:100%}button{background:#002FA7;color:white;border:0;padding:9px 16px;cursor:pointer}
+textarea{width:100%}input[type=checkbox]{width:20px;height:20px;vertical-align:middle}summary{cursor:pointer}
+</style>
+<h1>分歧裁决</h1>
+<p>仅供两位标注人独立交卷后使用。上一句为“我想开始复习”。逐题复核完整相关集合，勾选所有相关项，写明裁决依据。已共同选中的条目可调整。页面不联网，关闭前请导出。</p>
+<label>A 组终稿 <input id="a" type="file" accept=".json"></label>
+<label>B 组终稿 <input id="b" type="file" accept=".json"></label>
+<button id="load">核对分歧</button>
+<p role="status" id="status"></p>
+<main hidden>
+<label>裁决人代号 <input id="reviewer" maxlength="24"></label>
+<div id="rows"></div>
+<button id="save">导出裁决</button>
+</main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id)
+const {worksheet:{prompts,documents},blank}=JSON.parse($('data').textContent)
+const main=document.querySelector('main')
+const day=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)
+let dirty=false
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}}
+main.oninput=()=>dirty=true
+function node(tag,text,parent){
+  const el=document.createElement(tag)
+  el.textContent=text
+  parent.append(el)
+  return el
+}
+async function parse(file){
+  const data=JSON.parse(await file.text())
+  if(data.version!==blank.version || !data.reviewer.trim() || data.labels.length!==prompts.length ||
+    !/^\d{4}-\d\d-\d\d$/.test(data.date) || data.date>day() || new Date(data.date).toISOString().slice(0,10)!==data.date) throw Error()
+  data.labels.forEach(({id,relevant},i)=>{
+    if(id!==prompts[i].question.id || !Array.isArray(relevant) || new Set(relevant).size!==relevant.length ||
+       relevant.some(doc=>!prompts[i].eligible.includes(doc))) throw Error()
+  })
+  return data
+}
+for(const slot of ['a','b']) $(slot).onchange=()=>{main.hidden=true;$('status').textContent='请重新核对。'}
+$('load').onclick=async()=>{
+  if(dirty && !confirm('重新载入会清空本页裁决。继续吗？')) return
+  main.hidden=true
+  try{
+    const [a,b]=await Promise.all(['a','b'].map(slot=>parse($(slot).files[0])))
+    if(a.reviewer.trim().toLowerCase()===b.reviewer.trim().toLowerCase()) throw Error()
+    $('rows').replaceChildren()
+    prompts.forEach(({question,eligible},i)=>{
+      const left=a.labels[i].relevant,right=b.labels[i].relevant
+      if(left.length===right.length && left.every(id=>right.includes(id))) return
+      const row=node('section','',$('rows'))
+      row.dataset.id=question.id
+      node('h2',question.id+'　'+question.query,row)
+      const rest=document.createElement('details')
+      node('summary','查看其余双方未选的候选',rest)
+      const check=(id,title,body,parent,on=false)=>{
+        const label=node('label','',parent)
+        const box=node('input','',label)
+        box.type='checkbox';box.value=id;box.checked=on
+        node('strong',' '+title,label)
+        node('br','',label)
+        node('small',id,label)
+        node('div',body,label)
+      }
+      for(const doc of documents.filter(d=>eligible.includes(d.id))){
+        const x=left.includes(doc.id), y=right.includes(doc.id)
+        check(doc.id,(x&&y?'共同':x?'仅 A':y?'仅 B':'未选')+' · '+doc.title,doc.content,x||y?row:rest,x&&y)
+      }
+      row.append(rest)
+      check('','确认没有相关条目','',row)
+      node('textarea','',row).placeholder='裁决理由（必填）'
+    })
+    dirty=false
+    const n=$('rows').children.length
+    main.hidden=!n
+    $('status').textContent=n?'共 '+n+' 道分歧题。请逐题确认。':'无分歧，保留两份终稿即可，无需裁决文件。'
+  }catch{$('status').textContent='无法核对。请使用同一版本、不同代号的两份完整终稿。'}
+}
+$('save').onclick=()=>{
+  const reviewer=$('reviewer').value.trim()
+  if(!reviewer){$('reviewer').focus();return}
+  const labels=[]
+  for(const row of $('rows').children){
+    const selected=[...row.querySelectorAll('input:checked')].map(e=>e.value)
+    const reason=row.querySelector('textarea').value.trim()
+    if(!reason || !selected.length || selected.includes('')&&selected.length>1){
+      $('status').textContent=row.dataset.id+' 请确认相关集合和理由，不能同时勾选无相关。'
+      row.scrollIntoView();return
+    }
+    labels.push({id:row.dataset.id,relevant:selected.filter(Boolean),reason})
+  }
+  const link=document.createElement('a')
+  link.download='resolution.json'
+  link.href=URL.createObjectURL(new Blob([JSON.stringify({version:blank.version,reviewer,date:day(),labels},null,2)],{type:'application/json'}))
+  link.click();dirty=false
+  setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+}
+</script></html>

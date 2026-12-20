@@ -60,6 +60,7 @@ main{min-height:0;flex:1}
 <aside>
   <div class="row"><div id="number"></div><strong style="margin-left:auto" id="progress"></strong></div>
   <h1 id="question"></h1>
+  <p class="hint">上一句为“我想开始复习”。候选按编号排列。Ctrl + Enter 确认，Alt + N 跳至未确认题。</p>
   <p class="hint" id="filters"></p>
   <p>勾选能直接回答问题或给出可执行步骤的全部条目。仅有相同关键词时不选。请看完候选后再确认。</p>
   <label id="noneLabel"><input id="none" type="checkbox">没有相关条目</label>
@@ -172,6 +173,10 @@ $('none').onchange = () => {
 }
 $('prev').onclick = () => show(index-1)
 $('next').onclick = () => {
+  if ($('only').checked || $('search').value.trim()) {
+    $('message').textContent='请清空筛选并取消“只看已选”，复核全部候选后再确认。'
+    return
+  }
   changed()
   current().done = true
   const next = items.findIndex((item,i) => i > index && !item.done)
@@ -231,6 +236,16 @@ $('file').onchange = async () => {
     $('message').textContent = '无法导入，请检查文件格式和题目版本。原有进度已保留。'
   }
 }
+document.addEventListener('keydown',event=>{
+  if(event.ctrlKey && event.key==='Enter') {event.preventDefault(); $('next').click()}
+  if(event.altKey && event.key.toLowerCase()==='n') {
+    event.preventDefault()
+    for(let step=1;step<items.length;step++){
+      const i=(index+step)%items.length
+      if(!items[i].done){show(i);break}
+    }
+  }
+})
 window.onbeforeunload = event => {if(dirty){event.preventDefault(); event.returnValue = true}}
 show(0)
 </script>

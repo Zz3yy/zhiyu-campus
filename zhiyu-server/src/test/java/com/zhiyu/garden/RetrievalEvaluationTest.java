@@ -48,6 +48,18 @@ class RetrievalEvaluationTest {
                       Map<String, Map<String, Ranking>> rows) {}
 
     @Test void runOfflineEvaluation() throws Exception {
+        String external = System.getProperty("rag.holdout");
+        if (external == null) {
+            assertNull(System.getProperty("rag.reviews"), "A holdout question file is required");
+            run(Path.of("src/test/resources/rag/questions.jsonl"), OUTPUT, 32, System.getProperty("rag.labels"), false);
+            return;
+        }
+        assertNull(System.getProperty("rag.labels"), "Never reuse development labels with a holdout");
+        String labels = System.getProperty("rag.reviews");
+        run(Path.of(external), Path.of("target", "holdout", labels == null ? "blind" : "scored"), 40, labels, labels == null);
+    }
+
+    private void run(Path questions, Path outputDir, int size, String directory, boolean blind) throws Exception {
         var provider = new DefaultListableBeanFactory().getBeanProvider(JdbcTemplate.class);
         var kb = new KnowledgeBase(provider, JSON);
         var approved = kb.catalog().stream().filter(c -> "APPROVED".equals(c.reviewStatus()))
@@ -60,9 +72,10 @@ class RetrievalEvaluationTest {
         Map<String, List<String>> bmRanks = new LinkedHashMap<>();
         Map<String, List<String>> original = new LinkedHashMap<>();
         Set<String> seen = new HashSet<>();
-        for (String line : Files.readAllLines(Path.of("src/test/resources/rag/questions.jsonl"))) {
+        Set<String> idsSeen = new HashSet<>();
+        for (String line : Files.readAllLines(questions)) {
             var q = JSON.readValue(line, Question.class);
-            assertTrue(q.id().matches("Q[0-9]+") && !q.query().isBlank() && seen.add(q.query()), q.id());
+            assertTrue(q.id().matches("Q[0-9]+") && !q.query().isBlank() && seen.add(q.query()) && idsSeen.add(q.id()), q.id());
             var filters = KnowledgeBase.userFilters(HISTORY, q.query());
             var allowed = StudyAgentPolicy.searchCandidates(q.query(), HISTORY, List.of(), 3).stream()
                 .map(ActivityCatalog.Activity::id).collect(Collectors.toSet());
@@ -71,6 +84,7 @@ class RetrievalEvaluationTest {
                 .toList();
             var eligible = pool.stream().map(KnowledgeBase.Document::id).toList();
             prompts.add(new Prompt(q, filters, eligible));
+            if (blind) continue;
             String query = GardenChatController.sanitize(q.query());
             var lexical = topBm25(KnowledgeBase.bm25(query, pool));
             assertTrue(eligible.containsAll(lexical), q.id());
@@ -88,24 +102,31 @@ class RetrievalEvaluationTest {
             assertTrue(Set.of("MATCHED", "NO_MATCH").contains(baseline.status()), q.id());
             original.put(q.id(), prior);
         }
-        assertEquals(32, prompts.size());
+        assertEquals(size, prompts.size());
         var worksheet = new Worksheet(prompts, docs.stream()
             .map(d -> new Document(d.id(), d.title(), d.content(), d.contentHash())).toList());
         String version = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(JSON.writeValueAsBytes(worksheet)));
-        Files.createDirectories(OUTPUT);
+        Files.createDirectories(outputDir);
         var writer = JSON.writerWithDefaultPrettyPrinter();
         var rankings = new LinkedHashMap<String, Map<String, List<String>>>();
         rankings.put("hybrid", original);
         rankings.put("bm25", bmRanks);
         rankings.put("expanded", ranks);
-        writer.writeValue(OUTPUT.resolve("rankings-" + version + ".json").toFile(), rankings);
-        writer.writeValue(OUTPUT.resolve("worksheet.json").toFile(), worksheet);
-        var blank = new Sheet(version, "", "", ranks.keySet().stream().map(id -> new Label(id, null, "")).toList());
-        writer.writeValue(OUTPUT.resolve("blank.json").toFile(), blank);
+        if (!blind) writer.writeValue(outputDir.resolve("rankings-" + version + ".json").toFile(), rankings);
+        writer.writeValue(outputDir.resolve("worksheet.json").toFile(), worksheet);
+        var blank = new Sheet(version, "", "", prompts.stream().map(p -> new Label(p.question().id(), null, "")).toList());
+        writer.writeValue(outputDir.resolve("blank.json").toFile(), blank);
         String template = Files.readString(Path.of("src/test/resources/rag/review.html"));
         String data = JSON.writeValueAsString(Map.of("worksheet", worksheet, "blank", blank));
-        Files.writeString(OUTPUT.resolve("review.html"), template.replace("__DATA__", data.replace("<", "\\u003c")));
-        String directory = System.getProperty("rag.labels");
+        Files.writeString(outputDir.resolve("review.html"), template.replace("__DATA__", data.replace("<", "\\u003c")));
+        if (directory == null) {
+            Files.writeString(outputDir.resolve("resolve.html"), Files.readString(Path.of("src/test/resources/rag/resolve.html"))
+                .replace("__DATA__", data.replace("<", "\\u003c")));
+        }
+        if (blind) {
+            System.out.println("Blind worksheet only: " + version);
+            return;
+        }
         if (directory == null) {
             System.out.printf("RAG dry run: queries=%d approved=%d empty=%d. No labels, no quality metrics.%n",
                 ranks.size(), docs.size(), ranks.values().stream().filter(List::isEmpty).count());
@@ -117,13 +138,14 @@ class RetrievalEvaluationTest {
         var file = dir.resolve("resolution.json");
         var resolution = Files.exists(file) ? JSON.readValue(file.toFile(), Sheet.class) : null;
         var report = evaluate(version, prompts, ranks, a, b, resolution);
+        writer.writeValue(outputDir.resolve("agreement-" + version + ".json").toFile(), agreement(prompts, a, b));
         var comparison = compare(version, report, rankings);
-        var comparisonFile = OUTPUT.resolve("comparison-" + version + ".json");
+        var comparisonFile = outputDir.resolve("comparison-" + version + ".json");
         var promptsById = prompts.stream().collect(Collectors.toMap(p -> p.question().id(), p -> p));
         var diagnostics = new Diagnostics(version, report.rows().stream()
             .map(row -> diagnose(row, promptsById.get(row.id()), docs)).toList());
-        var output = OUTPUT.resolve("report-" + version + ".json");
-        var details = OUTPUT.resolve("diagnostics-" + version + ".json");
+        var output = outputDir.resolve("report-" + version + ".json");
+        var details = outputDir.resolve("diagnostics-" + version + ".json");
         writer.writeValue(details.toFile(), diagnostics);
         writer.writeValue(output.toFile(), report);
         writer.writeValue(comparisonFile.toFile(), comparison);
@@ -131,6 +153,38 @@ class RetrievalEvaluationTest {
         comparison.summaries().forEach((name, summary) -> System.out.println(name + " " + summary));
         System.out.println("RAG diagnostics: " + details);
         System.out.println("RAG report: " + output + " " + report.macro());
+    }
+
+    // Binary decisions on eligible (question, document) pairs, before arbitration.
+    record Agreement(int bothYes, int onlyA, int onlyB, int bothNo, double observed, Double kappa) {}
+    private static Agreement agreement(List<Prompt> prompts, Sheet a, Sheet b) {
+        Map<String,Set<String>> left = new HashMap<>(), right = new HashMap<>();
+        a.labels().forEach(l -> left.put(l.id(), Set.copyOf(l.relevant())));
+        b.labels().forEach(l -> right.put(l.id(), Set.copyOf(l.relevant())));
+        int[] counts = new int[4];
+        for (var p : prompts) {
+            String id = p.question().id();
+            for (String doc : p.eligible()) {
+                int vote = (left.get(id).contains(doc) ? 2 : 0) + (right.get(id).contains(doc) ? 1 : 0);
+                counts[vote]++;
+            }
+        }
+        double n = Arrays.stream(counts).sum();
+        assertTrue(n > 0);
+        double observed = (counts[0] + counts[3]) / n;
+        double pa = (counts[2] + counts[3]) / n, pb = (counts[1] + counts[3]) / n;
+        double chance = pa * pb + (1 - pa) * (1 - pb);
+        return new Agreement(counts[3], counts[2], counts[1], counts[0], observed,
+            chance == 1 ? null : (observed - chance) / (1 - chance));
+    }
+
+    @Test void pairAgreementPrecedesResolutionAndHandlesConstantLabels() {
+        var pool = List.of(new Prompt(new Question("1","question"), KnowledgeBase.Filters.none(), List.of("a","b","c","d")));
+        var a = fixture("a",new Label("1",List.of("a","b"),""));
+        var b = fixture("b",new Label("1",List.of("a","c"),""));
+        assertEquals(new Agreement(1,1,1,1,0.5,0.0), agreement(pool,a,b));
+        var empty = fixture("none",new Label("1",List.of(),""));
+        assertNull(agreement(pool,empty,empty).kappa());
     }
 
     private static List<String> topBm25(Map<String, Double> scores) {
