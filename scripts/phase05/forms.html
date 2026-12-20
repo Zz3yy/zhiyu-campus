@@ -1,0 +1,255 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>知愈校园 · 本地评测</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.65 Helvetica,Arial,"Microsoft Yahei",sans-serif;color:#181818;margin:0;accent-color:#002fa7}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;border-bottom:1px solid #aaa;padding:13px 4vw}
+header strong{margin-right:auto}main{max-width:1040px;margin:auto;padding:2rem 4vw}
+h1{font-size:clamp(26px,4vw,44px);letter-spacing:-.03em;margin:0;color:#002fa7}h2{font-size:21px}
+small,#msg,.count{font-size:14px;color:#002fa7;overflow-wrap:anywhere}
+button,select,input,textarea{font:inherit;padding:8px;max-width:100%;background:white;border:1px solid #aaa}
+textarea{width:100%;display:block}input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
+button,label,select{cursor:pointer}button{padding:8px 16px}button.primary{color:white;background:#002fa7;border-color:#002fa7}
+button:hover{border-color:#002fa7;text-decoration:underline}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:3px solid #002fa7;outline-offset:2px}
+nav,.actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0}
+nav button{font-size:14px;padding:5px 9px}
+nav .done{box-shadow:inset 0 -4px #002fa7}
+nav [aria-current]{background:#002fa7;color:white}
+.line{display:grid;gap:14px;grid-template-columns:1fr auto;align-items:center;border-top:1px solid #ddd;padding:14px 0}
+.scale{display:flex;gap:6px;flex-wrap:wrap}
+.scale label{position:relative;min-width:42px;display:grid;place-items:center;height:42px;padding:0 8px;border:1px solid #aaa}
+.scale label:has(:checked){background:#002fa7;color:white;border-color:#002fa7}
+.scale label:focus-within{outline:2px solid #002fa7;outline-offset:1px}
+.scale input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;margin:0}
+.split{display:grid;gap:30px;grid-template-columns:1fr 1.2fr}.turn{border-top:1px solid #aaa;padding:12px 0;overflow-wrap:anywhere}
+.turn p{margin:.5em 0}.tip{background:#f2f5ff;padding:14px;border-left:3px solid #002fa7}
+#msg:not(:empty){padding:10px 4vw;background:#f2f5ff}
+#run:not([hidden]){height:100dvh;display:grid;grid-template-rows:auto 1fr}
+#bar{border-bottom:2px solid #002fa7;padding:8px 2%;font-size:15px}
+#bar .actions{margin:6px 0}#bar button,#bar select{font-size:14px;padding:6px 10px}
+iframe{border:none;width:100%;height:100%;min-height:0}
+@media(max-width:950px){.split{display:block}.line{grid-template-columns:1fr;gap:7px}.scale label{min-width:34px;padding:0 6px}.scale{gap:4px}main{padding-top:20px}}
+</style>
+<header><strong>知愈校园　/　<span id="title"></span></strong><small id="version"></small></header>
+<div id="msg" role="status"></div>
+<main>
+<section id="intro">
+<h1 id="heading"></h1>
+<p id="about"></p>
+<div id="participate" hidden>
+<p>本次为自愿参加的校园学习工具试用，预计 15–20 分钟。请使用虚构内容，勿填姓名、学号、联系方式或私人经历。可随时退出，不需要解释。仅使用本机内存花园，无外部模型。</p>
+<p id="scope"></p>
+<p>文件交由项目小组保管，仅用于改进和匿名汇总。保留 30 天，之后删除原始记录。可凭编号向现场负责人申请撤回。请在讨论体验前独立答题。</p>
+<label><input id="consent" type="checkbox"> 我已了解记录范围和用途，自愿参加。</label>
+</div>
+<p><label><span id="who"></span> <input id="code" maxlength="3" size="6" autocomplete="off"></label></p>
+<div class="actions"><button id="begin" class="primary">开始</button>
+<label id="restore" hidden>导入本人的进度 <input type="file" id="file" accept=".json"></label></div>
+</section>
+<section hidden id="work"></section>
+</main>
+<div id="run" hidden>
+<div id="bar"><div id="instruction"></div>
+<div class="actions">
+<label>本步结果 <select id="outcome"><option value="">请判断</option><option value="alone">独立完成</option><option value="help">经提示完成</option><option value="failed">未完成</option><option value="skip">未尝试</option></select></label>
+<button id="advance" class="primary" disabled>记录并继续</button>
+<button id="withdraw">退出并放弃记录</button></div></div>
+<iframe title="临时体验花园"></iframe>
+</div>
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+const $=id=>document.getElementById(id)
+const {kind,version,items,tasks,sus,product,open,dimensions}=JSON.parse($('payload').textContent)
+const dialog=kind==='dialog', trial=kind==='trial'
+const main=document.querySelector('main'), frame=document.querySelector('iframe')
+const heading=dialog?'本地对话评价':trial?'校园学习工具试用':'试用后独立问卷'
+$('heading').textContent=$('title').textContent=heading
+$('version').textContent='05 / '+version.slice(0,12)
+$('about').textContent=dialog?'24 组虚构场景，回复来自本地引导。逐组评价整段对话，未出现的行为选不适用。不要参考同伴评分。蓝线表示本组已评完。请下载进度，页面没有自动保存。':trial?'明天要考高数，资料很多，担心学不会。以这个虚构角色完成六项任务。每步结束后与观察员核对完成情况，再记录并继续。':'仅用于已经完成本地试用、未提交集成问卷的参与者。不要重复提交。'
+$('participate').hidden=dialog
+$('restore').hidden=!dialog
+$('scope').textContent=(trial?'同意后，本页记录每步用时、完成情况和界面操作次数。花园内容只在临时服务里使用，结束时由主持人关闭服务清空。':'')+'导出文件含匿名编号、问卷评分与自愿填写的意见，不含聊天、笔记、任务正文或凭证。未导出前仅在页面内存中保留。'
+$('who').textContent=dialog?'评价人代号（R01 至 R99）':'参与编号（P01 至 P99）'
+let id='',dirty=false,step=0,start=0,answers=[],records=[],events={}
+const validId=v=>(dialog?/^R(?!00)\d{2}$/:/^P(?!00)\d{2}$/).test(v)
+function message(text){$('msg').textContent=text;window.scrollTo(0,0)}
+function el(tag,text,parent){
+  const node=document.createElement(tag)
+  node.textContent=text
+  parent.append(node)
+  return node
+}
+function download(name,data){
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({kind,version,id,...data},null,2)],{type:'application/json'}))
+  a.download=name+'.json';a.click()
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000)
+  dirty=false;message('已请求下载 '+a.download+'，请核对文件已保存。')
+}
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}}
+function scales(parent,labels,values,prefix,na=true){
+  labels.forEach((label,i)=>{
+    const row=el('div','',parent);row.className='line'
+    row.setAttribute('role','group');row.setAttribute('aria-label',label)
+    el('span',label,row)
+    const group=el('div','',row);group.className='scale'
+    for(const score of (na?[1,2,3,4,5,0]:[1,2,3,4,5])){
+      const option=el('label',score||'不适用',group)
+      const radio=el('input','',option)
+      radio.type='radio';radio.name=prefix+i;radio.value=score;radio.checked=values[i]===score
+      radio.onchange=()=>{values[i]=score;dirty=true;if(dialog)progress()}
+    }
+  })
+}
+function comment(parent,label,value,save){
+  const box=el('textarea','',el('label',label,parent))
+  box.maxLength=300;box.rows=2;box.value=value
+  box.oninput=()=>{save(box.value);dirty=true}
+}
+function action(parent,label,fn,primary=false){
+  const b=el('button',label,parent);b.onclick=fn
+  if(primary)b.className='primary'
+  return b
+}
+const complete=r=>r.scores.every(v=>v!==null)
+function progress(){
+  const nav=$('nav');nav.replaceChildren()
+  $('done').textContent=id+'　已评 '+answers.filter(complete).length+' / '+items.length
+  answers.forEach((r,i)=>{
+    const b=action(nav,r.id,()=>render(i))
+    if(complete(r))b.className='done'
+    if(i===step)b.setAttribute('aria-current','step')
+  })
+  $('export').textContent=answers.every(complete)?'导出终稿':'保存进度'
+}
+function render(i){
+  step=i;message('')
+  const row=items[i],a=answers[i],root=$('work')
+  root.innerHTML='<div class="actions"><strong id="done"></strong><button id="export" class="primary"></button></div><nav id="nav"></nav>'
+  progress()
+  $('export').onclick=()=>{
+    const final=answers.every(complete)
+    download('dialog-'+id+(final?'':'-draft'),{final,answers})
+  }
+  const columns=el('div','',root);columns.className='split'
+  const story=el('div','',columns)
+  el('h1',row.id,story);el('p',row.context,story)
+  row.turns.forEach(t=>{
+    const block=el('div','',story);block.className='turn'
+    el('strong','同学　'+t.user,block);el('p','树屋　'+t.reply,block)
+    if(t.suggestion)el('p',t.suggestion,block).className='tip'
+    if(t.reason)el('p','推荐理由　'+t.reason,block)
+  })
+  const form=el('div','',columns)
+  el('p','1 很差　2 较差　3 一般　4 较好　5 很好。最后一项按采纳意愿由低到高评。没有行动时，相关维度选不适用。',form)
+  scales(form,dimensions,a.scores,'d')
+  comment(form,'哪句话值得保留或改进？（可选）',a.note,v=>a.note=v)
+  const buttons=el('div','',form);buttons.className='actions'
+  action(buttons,'上一组',()=>render(i-1)).disabled=!i
+  action(buttons,'下一组',()=>render(i+1),true).disabled=i===items.length-1
+}
+$('file').onchange=async()=>{
+  const f=$('file').files[0];if(!f)return
+  try{
+    const d=JSON.parse(await f.text())
+    if(d.kind!==kind||d.version!==version||!validId(d.id)||d.answers.length!==items.length||
+      d.answers.some((r,i)=>r.id!==items[i].id||typeof r.note!=='string'||r.note.length>300||
+      !Array.isArray(r.scores)||r.scores.length!==7||r.scores.some(v=>v!==null&&(!Number.isInteger(v)||v<0||v>5))))throw Error()
+    $('code').value=d.id;answers=d.answers
+    $('begin').click()
+  }catch{message('导入失败，请检查文件、编号和版本。')}
+}
+function survey(){
+  const root=$('work')
+  root.hidden=false;main.hidden=false;document.querySelector('header').hidden=false
+  $('run').hidden=true;frame.remove()
+  const usability=Array(10).fill(null),feedback=Array(10).fill(null),notes=Array(4).fill('')
+  el('h1','试用后问卷 · '+id,root)
+  el('p','请根据刚才的体验独立回答。1 非常不同意，2 不同意，3 中立，4 同意，5 非常同意。',root)
+  el('h2','01　系统可用性',root)
+  el('p','SUS 中文工作译文，按第一印象作答。无法判断时选中间项 3。',root)
+  scales(root,sus,usability,'s',false)
+  el('h2','02　花园与树屋',root)
+  el('p','没有体验到的功能请选择不适用。',root)
+  scales(root,product,feedback,'p')
+  el('h2','03　意见（可选）',root)
+  el('p','只描述产品体验，不填个人信息、日记或对话原文。',root)
+  open.forEach((question,i)=>comment(root,question,'',v=>notes[i]=v))
+  const buttons=el('div','',root);buttons.className='actions'
+  action(buttons,'同意导出本次反馈',()=>{
+    if(usability.includes(null)||feedback.includes(null)){
+      message('请完成两组评价。')
+      const missing=[...root.querySelectorAll('.line')].find(r=>!r.querySelector(':checked'))
+      missing.querySelector('input').focus();return
+    }
+    download(kind+'-'+id,{consent:true,usability,feedback,notes,records,events})
+  },true)
+  action(buttons,'放弃本次记录',exit)
+  message('请独立填写。问卷不会自动上传。')
+}
+function exit(){
+  if(!confirm('放弃本页记录并退出？已下载的文件需请主持人另行删除。'))return
+  dirty=false
+  document.body.textContent='已退出。请关闭隐私窗口并通知主持人停止服务，清空临时花园。'
+}
+function instruct(){
+  $('instruction').textContent=(step+1)+' / 6　'+tasks[step]
+  $('outcome').value='';$('advance').disabled=true
+  start=performance.now()
+}
+$('outcome').onchange=()=>{$('advance').disabled=!$('outcome').value}
+$('advance').onclick=()=>{
+  if(!start||!$('outcome').value)return
+  records.push({task:step+1,result:$('outcome').value,seconds:Math.round((performance.now()-start)/100)/10})
+  if(++step===tasks.length)survey()
+  else instruct()
+}
+$('withdraw').onclick=exit
+function observe(){
+  const doc=frame.contentDocument
+  // Only named UI events, never field values, network bodies or DOM snapshots.
+  function count(name){events[name]=(events[name]||0)+1}
+  doc.addEventListener('click',event=>{
+    const b=event.target.closest('button')
+    if(!b||b.disabled)return
+    const name=b.textContent.trim()
+    if(b.closest('.adjust-action')){
+      if(name==='先不加入')count('dismiss')
+      if(name==='太难了，简单点')count('easier')
+      if(name==='换一种方法')count('alternative')
+    }
+    if(b.closest('.study-action-card')&&name.startsWith('加入任务簿'))count('confirmClick')
+    if(b.closest('nav')&&name==='成长报告')count('reportNav')
+  },true)
+  const seen=new WeakSet()
+  const observer=new MutationObserver(()=>{
+    for(const [selector,key] of [['.study-action-card','card'],['[role="alert"]','alert'],['.tree-message.user','turn']]){
+      for(const node of doc.querySelectorAll(selector)){
+        if(!seen.has(node)){seen.add(node);count(key)}
+      }
+    }
+  })
+  observer.observe(doc.body,{childList:true,subtree:true})
+}
+$('begin').onclick=()=>{
+  id=$('code').value.trim().toUpperCase()
+  if(!validId(id))return message('请使用正确的三位匿名代号。')
+  if(!dialog&&!$('consent').checked)return message('请阅读说明，自愿参加后再开始。')
+  if(trial && (location.hostname!=='127.0.0.1'||localStorage.getItem('zhiyu.garden.token'))){
+    message('请让主持人启动新的本机试用，并在新的隐私窗口打开。');return
+  }
+  message('');$('intro').hidden=true
+  if(dialog){
+    $('work').hidden=false
+    if(!answers.length)answers=items.map(r=>({id:r.id,scores:Array(7).fill(null),note:''}))
+    render(Math.max(0,answers.findIndex(r=>!complete(r))))
+  }else if(trial){
+    dirty=true;main.hidden=true;document.querySelector('header').hidden=true;$('run').hidden=false
+    frame.onload=()=>{observe();if(!start)instruct()}
+    frame.src='/'
+  }else survey()
+}
+</script></html>
