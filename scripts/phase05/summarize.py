@@ -78,6 +78,7 @@ def summarize(root,meta):
             try:
                 data=json.loads(path.read_text(encoding='utf8'))
                 validate(data,meta['version'],name)
+                require(data['id']!='P99','P99 为内部演练编号，请移出计分目录')
                 require(data['id'] not in seen,'重复编号')
                 seen.add(data['id'])
                 rows.append(data)
@@ -97,6 +98,10 @@ def summarize(root,meta):
             sus=describe([sus(r['usability']) for r in groups['试用']]),
             product=ratings([r['feedback'] for r in groups['试用']],meta['product']))
     if trials:
+        completed=[r for r in trials if all(step['result'] in ('alone','help') for step in r['records'])]
+        output['journey']=dict(n=len(trials), completed=len(completed),
+            independent=sum(all(step['result']=='alone' for step in r['records']) for r in completed),
+            totalSeconds=describe([sum(step['seconds'] for step in r['records']) for r in completed]))
         output['events']={k:sum(r['events'].get(k,0) for r in trials) for k in sorted(EVENTS)}
         output['tasks']=[]
         output['reviewTiming']=[]

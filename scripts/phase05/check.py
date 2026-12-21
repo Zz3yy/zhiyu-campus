@@ -72,10 +72,25 @@ class CheckStudy(TestCase):
         self.assertEqual(out['survey']['n'],2)
         self.assertEqual(out['survey']['integrated'],1)
         self.assertEqual(out['tasks'][0]['n'],1)
+        self.assertEqual(out['journey'],dict(n=1,completed=1,independent=1,
+                                             totalSeconds=dict(n=1,mean=72,median=72)))
         self.assertEqual(out['survey']['sus']['mean'],50)
         self.assertIsNone(out['survey']['product'][meta['product'][0]]['mean'])
         self.assertEqual(out['dialogue']['pooled'][meta['dimensions'][1]]['n'],24)
         self.assertNotIn('PRIVATE',str(out))
+        for drill in (data,backup):
+            second.write_text(json.dumps(dict(drill,id='P99')),encoding='utf8')
+            with self.assertRaisesRegex(ValueError,'P99'):
+                summarize(folder,meta)
+        for result in ('help','failed','skip'):
+            records=[dict(step) for step in data['records']]
+            records[-1].update(result=result,seconds=24)
+            second.write_text(json.dumps(dict(data,id='P02',records=records)),encoding='utf8')
+            journey=summarize(folder,meta)['journey']
+            finished=2 if result=='help' else 1
+            self.assertEqual((journey['n'],journey['completed'],journey['independent']),(2,finished,1))
+            self.assertEqual(journey['totalSeconds']['n'],finished)
+            self.assertEqual(journey['totalSeconds']['median'],78 if result=='help' else 72)
 
 
 if __name__=='__main__':
