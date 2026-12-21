@@ -49,6 +49,8 @@ jobs:
           docker exec "$db" pg_isready -h 127.0.0.1 -U postgres
           export ZHIYU_PGVECTOR_TEST_URL="jdbc:postgresql://127.0.0.1:$port/postgres"
           mvn -B -ntp -f zhiyu-server/pom.xml package
+      - name: Upgrade V2, restore the backup and verify the packaged API
+        run: python3 -X utf8 scripts/verify-recovery.py
       - name: Install locked dependencies and build
         run: |
           npm install -g pnpm@12.11.2
