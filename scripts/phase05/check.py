@@ -4,9 +4,10 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
+from urllib.error import HTTPError
 
 from build import ROOT, build
-from local import garden
+from local import garden, request
 from summarize import sus, summarize, validate
 
 
@@ -37,7 +38,18 @@ class CheckStudy(TestCase):
             self.assertNotIn('5/5',str(last['D24']))
             self.assertEqual(len(set(t['suggestion'] for t in rows[10]['turns'][1:-1])),4)
             self.assertNotRegex(str(rows),'confirmationToken|Bearer |PRIVATE-')
-            with garden(folder/'03_本机试用') as base:
+            trial=folder/'03_本机试用'
+            with garden(trial) as base:
+                # Two launches from the same folder must never share a port or a garden.
+                token=request(base,'/session','POST',{'accepted':True})['token']
+                with garden(trial) as other:
+                    self.assertNotEqual(base,other)
+                    with self.assertRaises(HTTPError) as denied:
+                        request(other,'',token=token)
+                    self.assertEqual(denied.exception.code,401)
+                    denied.exception.close()
+                self.assertEqual(request(base,'',token=token)['storageMode'],'memory')
+                request(base,'','DELETE',token=token)
                 subprocess.run(['node','zhiyu-web/scripts/check-phase05.mjs',str(folder),base],
                                cwd=ROOT,check=True,timeout=150)
             meta=json.loads((folder/'验证/表单版本.json').read_text(encoding='utf8'))

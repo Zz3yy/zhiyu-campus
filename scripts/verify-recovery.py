@@ -1,18 +1,15 @@
 """Exercise the packaged application and backup.sh only inside a disposable database."""
 from contextlib import contextmanager
-import json
 import os
 from pathlib import Path
 import re
 import secrets
 import subprocess
 import tempfile
-import time
-from urllib.request import build_opener, ProxyHandler, Request
+from phase05.local import bound_server, request
 
 ROOT = Path(__file__).resolve().parents[1]
 JAR = ROOT / 'zhiyu-server/target/zhiyu-server-0.1.0-SNAPSHOT.jar'
-HTTP = build_opener(ProxyHandler({}))
 
 
 def require(condition, message):
@@ -46,45 +43,15 @@ def server(addr, password, name, target='latest'):
     env = {k: v for k, v in os.environ.items() if k.upper() in
            {'PATH', 'SYSTEMROOT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'LANG', 'JAVA_HOME'}}
     env.update(POSTGRES_USER='postgres', POSTGRES_PASSWORD=password)
-    cmd = ['java', '-jar', str(JAR), '--server.address=127.0.0.1', '--server.port=0',
+    cmd = ['java', '-jar', str(JAR), '--logging.level.root=ERROR',
            '--spring.config.location=classpath:/', '--spring.flyway.target=' + target,
            f'--spring.datasource.url=jdbc:postgresql://{addr}/{name}',
            '--ai.doubao.api-key=', '--ai.doubao.model=', '--ai.vision.model=',
            '--ai.doubao.base-url=http://127.0.0.1:1', '--ai.service-url=http://127.0.0.1:1']
-    with tempfile.TemporaryDirectory() as tmp:
-        log = Path(tmp) / 'startup.log'
-        with log.open('wb') as output:
-            process = subprocess.Popen(cmd, cwd=tmp, env=env, stdout=output, stderr=subprocess.STDOUT)
-            try:
-                # Use the OS-assigned port after this process binds it. Never probe a running garden.
-                for _ in range(360):
-                    text = log.read_text(encoding='utf8', errors='replace')
-                    match = re.search(r'Tomcat started on port (\d+)', text)
-                    if process.poll() is not None or match:
-                        break
-                    time.sleep(.25)
-                if not match or process.poll() is not None:
-                    raise RuntimeError('Disposable server failed: ' + text[-1600:].replace(password, '***'))
-                base = 'http://127.0.0.1:' + match[1] + '/api/garden'
-
-                def api(path='', token=None, data=None, method=None):
-                    headers = {'Content-Type': 'application/json'}
-                    if token:
-                        headers['Authorization'] = 'Bearer ' + token
-                    body = json.dumps(data).encode() if data is not None else None
-                    with HTTP.open(Request(base + path, body, headers, method=method), timeout=15) as response:
-                        payload = json.load(response)
-                    require(payload['code'] == 0, 'Garden call failed: ' + path)
-                    return payload['data']
-
-                yield api
-            finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+    with tempfile.TemporaryDirectory() as tmp, bound_server(cmd, tmp, env) as base:
+        def api(path='', token=None, data=None, method=None):
+            return request(base, path, method or ('POST' if data is not None else 'GET'), data, token)
+        yield api
 
 
 RESTORE = r"""
