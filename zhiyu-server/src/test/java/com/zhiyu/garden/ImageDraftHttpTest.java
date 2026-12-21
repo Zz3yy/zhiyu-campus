@@ -21,7 +21,7 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties="ai.vision.enabled=true")
 @AutoConfigureMockMvc
 @ActiveProfiles("memory")
 class ImageDraftHttpTest {
@@ -39,6 +39,17 @@ class ImageDraftHttpTest {
     }
     private MockMultipartFile image() throws Exception { return new MockMultipartFile("image", "note.png", "image/png", picture("png")); }
 
+    @Test void closedGateDoesNotConsultTheProviderEvenWithConsent() throws Exception {
+        var garden = mock(GardenRepository.class);
+        when(garden.read(anyString())).thenReturn(new GardenState());
+        var closed = new ImageDraftController(garden, client, false);
+        var session = "Bearer " + "x".repeat(43);
+        assertFalse(closed.status(session).data().configured());
+        var file = image();
+        var error = assertThrows(ResponseStatusException.class, () -> closed.extract(session, true, file));
+        assertEquals(503, error.getStatusCode().value());
+        verifyNoInteractions(client);
+    }
     @Test void sessionAndIndependentImageConsentAreRequired() throws Exception {
         mvc.perform(get("/api/garden/images/status")).andExpect(status().isUnauthorized());
         mvc.perform(multipart("/api/garden/images/drafts").file(image()).param("consent", "true")).andExpect(status().isUnauthorized());

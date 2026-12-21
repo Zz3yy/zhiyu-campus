@@ -64,3 +64,8 @@ jobs:
           node zhiyu-web/scripts/check-rag-review.mjs
           python3 -X utf8 scripts/phase05/check.py
           pnpm --dir zhiyu-web exec playwright test --grep-invert image
+      - name: Check opt-in image drafts with browser mocks only
+        env:
+          E2E_MANAGED: '1'
+          E2E_MOCK_IMAGES: '1'
+        run: pnpm --dir zhiyu-web exec playwright test image.spec.ts

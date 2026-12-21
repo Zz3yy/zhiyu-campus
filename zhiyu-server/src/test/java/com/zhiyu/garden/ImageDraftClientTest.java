@@ -73,6 +73,8 @@ class ImageDraftClientTest {
         content.set("{\"text\":\"\"}"); assertEquals(422, failure(client));
         content.set("{\"text\":\"" + "字".repeat(1001) + "\"}"); assertEquals(422, failure(client));
         content.set("not json"); assertEquals(502, failure(client));
+        content.set("{\"text\":\"草稿\"} {\"text\":\"另一份\"}"); assertEquals(502, failure(client));
+        content.set("{\"text\":\"草稿\",\"text\":\"重复字段\"}"); assertEquals(502, failure(client));
         content.set("{\"text\":\"草稿\",\"diagnosis\":true}"); assertEquals(502, failure(client));
         content.set("{\"text\":\"草稿\"}"); finish.set("length"); assertEquals(502, failure(client));
         finish.set("stop"); raw.set("bad JSON"); assertEquals(502, failure(client));

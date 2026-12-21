@@ -22,7 +22,8 @@ server:
   port: ${SERVER_PORT:8080}
 ai:
   vision:
-    # Reuse chat's model when it supports image input; optionally select another Ark model.
+    # Configuring text chat must not enable image uploads.
+    enabled: ${ZHIYU_VISION_ENABLED:false}
     model: ${ARK_VISION_MODEL:${ARK_MODEL:}}
     request-timeout-ms: ${ARK_VISION_REQUEST_TIMEOUT_MS:40000}
   service-url: ${AI_SERVICE_URL:http://localhost:8000}

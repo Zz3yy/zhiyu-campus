@@ -50,6 +50,8 @@ for(const [width,height] of [[360,640],[390,844],[1366,900]]) {
       await expect(page.getByRole('dialog')).toHaveCount(0)
       await press(button('走进树屋倾诉'))
       const draft=page.getByLabel('想说的话')
+      await expect(draft).toBeVisible()
+      await expect(page.getByLabel('选择复习卡点图片')).toHaveCount(0)
       for(const text of ['担心学不会','只有一分钟，在图书馆']) {
         await reach(page,draft)
         await page.keyboard.insertText(text)

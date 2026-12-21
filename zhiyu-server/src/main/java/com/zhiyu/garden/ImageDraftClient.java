@@ -1,5 +1,6 @@
 package com.zhiyu.garden;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.*;
@@ -80,7 +81,9 @@ public class ImageDraftClient {
             if (!raw.isTextual()) throw invalidResponse();
             String json = raw.asText().strip();
             if (json.startsWith("```json\n") && json.endsWith("```")) json = json.substring(8, json.length() - 3).strip();
-            var value = mapper.readTree(json);
+            var value = mapper.reader()
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                .readTree(json);
             if (value == null || !value.isObject() || value.size() != 1 || !value.path("text").isTextual()) throw invalidResponse();
             String text = value.path("text").asText().strip();
             if (text.isBlank()) throw fail(HttpStatus.UNPROCESSABLE_ENTITY, "没有识别到清晰文字，请换一张纸条照片或继续打字。");

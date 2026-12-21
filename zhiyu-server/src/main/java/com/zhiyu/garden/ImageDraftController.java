@@ -10,6 +10,7 @@ import java.util.concurrent.Semaphore;
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -24,7 +25,11 @@ public class ImageDraftController {
     private final GardenRepository repository;
     private final ImageDraftClient client;
     private final Semaphore slots = new Semaphore(2);
-    public ImageDraftController(GardenRepository repository, ImageDraftClient client) { this.repository = repository; this.client = client; }
+    private final boolean enabled;
+    public ImageDraftController(GardenRepository repository, ImageDraftClient client,
+            @Value("${ai.vision.enabled:false}") boolean enabled) {
+        this.repository = repository; this.client = client; this.enabled = enabled;
+    }
     public record Status(boolean configured, int maxBytes, int maxSide, long maxPixels) {}
     public record Draft(String text) {}
 
@@ -32,13 +37,14 @@ public class ImageDraftController {
     public ApiResponse<Status> status(@RequestHeader(value="Authorization", required=false) String auth) {
         own(auth);
         // Configuration presence alone cannot prove that the selected model supports image input.
-        return ApiResponse.success(new Status(client.configured(), MAX_BYTES, MAX_SIDE, MAX_PIXELS));
+        return ApiResponse.success(new Status(enabled && client.configured(), MAX_BYTES, MAX_SIDE, MAX_PIXELS));
     }
     @PostMapping(value="/drafts", consumes=MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<Draft> extract(@RequestHeader(value="Authorization", required=false) String auth,
             @RequestParam(defaultValue="false") boolean consent, @RequestPart("image") MultipartFile image) throws IOException {
         own(auth);
         if (!consent) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请先单独同意将本次图片发送给豆包识别。");
+        if (!enabled) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "图片识别未开放，可以继续打字。");
         if (image.isEmpty() || image.getSize() > MAX_BYTES)
             throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "请选择一张不超过 5 MB 的 JPG 或 PNG 图片。");
         if (!slots.tryAcquire()) throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "图片识别请求较多，请稍后再试。");
