@@ -18,6 +18,22 @@ class StudyAgentPolicyTest {
         assertEquals("exam_outline",next.action().id());assertFalse(next.reason().isBlank());
         assertFalse(next.guidance().contains(next.action().instructions()));
     }
+    @Test void missingMaterialsAndCompletedPreparationLimitBothPaths() {
+        for (String input : List.of("已经摊开的物理讲义，没有目录，还剩两分钟", "我手上的笔记已经摊开了，没有目录，有两分钟", "已翻开课本，找不到章节目录，只有两分钟")) {
+            var plan = StudyAgentPolicy.decide(input, HISTORY, List.of());
+            assertEquals("exam_paragraph", plan.action().id());
+            assertEquals(plan.activities(), plan.candidates(3));
+        }
+        var blocked = StudyAgentPolicy.decide("已经打开讲义，没有目录，只有一分钟", HISTORY, List.of());
+        assertNull(blocked.action());
+        assertTrue(StudyAgentPolicy.decide("我想把资料打开，只有一分钟", HISTORY, List.of()).options().stream()
+            .anyMatch(a -> a.id().equals("exam_open")));
+        assertTrue(blocked.candidates(3).isEmpty());
+        assertTrue(StudyAgentPolicy.decide("担心学不会，没带试卷", HISTORY, List.of()).options().stream()
+            .noneMatch(a -> a.id().equals("exam_question")));
+        assertFalse(StudyAgentPolicy.addsReadingToPreparation("exam_open", "不用读第一段，打开就可以停下来。"));
+        assertTrue(StudyAgentPolicy.addsReadingToPreparation("exam_open", "先把书打开，开始读第一段就可以。"));
+    }
     @Test void difficultActionsStepDownAndTheSmallestActionDoesNotLoop() {
         assertEquals("exam_outline",plan("继续","exam_paragraph","SKIPPED",null,"TOO_HARD").action().id());
         assertEquals("exam_open",plan("继续","exam_outline","SKIPPED",null,"TOO_HARD").action().id());

@@ -29,8 +29,9 @@ class StudyAgentIntegrationTest {
             calls.incrementAndGet();String body=new String(exchange.getRequestBody().readAllBytes(),StandardCharsets.UTF_8);received.set(body);
             String system=mapper.readTree(body).path("messages").path(0).path("content").asText();
             JsonNode plan=mapper.readTree(system.substring(system.lastIndexOf("本轮流程约束：")+"本轮流程约束：".length()));
+            var ids = plan.at("/choices/0/id").isTextual() ? List.of(plan.at("/choices/0/id").asText()) : List.<String>of();
             String content=override.get()!=null?override.get():mapper.writeValueAsString(Map.of("reply","资料很多时，开始确实可能让人有压力。",
-                "needHelp",false,"phase",plan.path("phase").asText(),"activityIds",plan.path("activityIds")));
+                "needHelp",false,"phase",plan.path("phase").asText(),"activityIds",ids));
             byte[] response=mapper.writeValueAsBytes(Map.of("choices",List.of(Map.of("finish_reason","stop","message",Map.of("content",content)))));
             var request = mapper.readTree(body);
             boolean hasTools = false;
@@ -38,7 +39,7 @@ class StudyAgentIntegrationTest {
             if ("RECOMMEND".equals(plan.path("phase").asText()) && !hasTools) {
                 var search = Map.of("id", "search", "function", Map.of("name", "search_activities", "arguments", "{\"blocker\":\"START\"}"));
                 var propose = Map.of("id", "propose", "function", Map.of("name", "propose_action", "arguments", mapper.writeValueAsString(Map.of(
-                    "activityId", plan.path("activityIds").path(0).asText(), "reason", "先试一个小起点。"))));
+                    "activityId", ids.getFirst(), "reason", "先试一个小起点。"))));
                 response = mapper.writeValueAsBytes(Map.of("choices", List.of(Map.of("finish_reason", "tool_calls", "message",
                     Map.of("content", "", "tool_calls", List.of(search, propose))))));
             }

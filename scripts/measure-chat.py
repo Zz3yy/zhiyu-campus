@@ -36,6 +36,10 @@ def response(payload, case):
         steps = [('search_knowledge_base', {'query': '复习启动 打开资料'}),
                  ('search_activities', {'blocker': 'START'}),
                  ('propose_action', {'activityId': 'exam_open', 'reason': '先从打开资料开始。'})]
+        proposal = next(t['function'] for t in payload['tools'] if t['function']['name'] == 'propose_action')
+        if 'reply' in proposal['parameters']['properties']:
+            steps[2][1].update(reply='先把范围缩小一点，打开一份资料就可以停下来。',
+                               needHelp=False, citationId='activity-exam_open')
         calls = steps[used:used + 1]
         reply.update(phase='RECOMMEND', reply='先把范围缩小一点，打开一份资料就可以停下来。',
                      activityIds=['exam_open'], citationIds=['activity-exam_open'])

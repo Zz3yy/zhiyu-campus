@@ -55,7 +55,7 @@ class DoubaoIntegrationTest {
             var request=mapper.readTree(received.get());
             String system=request.path("messages").path(0).path("content").asText();
             var plan=mapper.readTree(system.substring(system.lastIndexOf("本轮流程约束：")+"本轮流程约束：".length()));
-            String content=mapper.writeValueAsString(Map.of("reply","听起来你有些紧张。","needHelp",false,"phase",plan.path("phase").asText(),"activityIds",plan.path("activityIds")));
+            String content=mapper.writeValueAsString(Map.of("reply","听起来你有些紧张。","needHelp",false,"phase",plan.path("phase").asText(),"activityIds",List.of()));
             byte[] response=mapper.writeValueAsBytes(Map.of("choices",List.of(Map.of("finish_reason","stop","message",Map.of("content",content)))));
             exchange.sendResponseHeaders(status.get(),response.length);exchange.getResponseBody().write(response);exchange.close();
         });server.start();

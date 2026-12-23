@@ -22,7 +22,6 @@ final class StudyAgentPolicy {
             int ceiling = minutes <= 0 ? 3 : Math.min(minutes, 3);
             return options.stream().filter(a -> a.minutes() <= ceiling).limit(3).toList();
         }
-        List<String> activityIds() { return action == null ? List.of() : List.of(action.id()); }
     }
 
     // Only catalog study actions, within seven rolling days; no task titles, notes or identity.
@@ -88,6 +87,11 @@ final class StudyAgentPolicy {
         Map<String, Feedback> latestByAction = new LinkedHashMap<>();
         feedback.forEach(item -> latestByAction.putIfAbsent(item.activityId(), item));
         Set<String> avoid = new HashSet<>();
+        // Use current, explicit material constraints for both local and cloud choices.
+        if (text.matches("(?s).*(没有|找不到|不带|没有提供|无)(复习|章节|课程)?目录.*")) avoid.add("exam_outline");
+        if (text.matches("(?s).*(没有|找不到|没带)(练习题|习题|错题|试卷|题目|题可读).*")) avoid.add("exam_question");
+        if (text.matches("(?s).*(已(?:经)?(?:打开|翻开|摊开)(?:了|的)?[一-龥]{0,5}(?:书|课本|讲义|资料|笔记)|(?:书|课本|讲义|资料|笔记)(?:(?:都|已经|早就|已)(?:打开|翻开|摊开)|(?:打开|翻开|摊开)了)).*"))
+            avoid.add("exam_open");
         int effortCeiling = EFFORT.size();
         String lastShown = null;
         for (var message : history) {
@@ -234,6 +238,15 @@ final class StudyAgentPolicy {
     private static String variant(List<GardenChatController.Message> history, String first, String second) {
         String previousText = history.stream().filter(m -> m.role().equals("assistant")).reduce((a,b) -> b).map(GardenChatController.Message::text).orElse("");
         return previousText.equals(first) ? second : first;
+    }
+    // Catch explicit extra instructions when the card promises that no reading is required.
+    static boolean addsReadingToPreparation(String id, String reply) {
+        if (!"exam_open".equals(id)) return false;
+        for (String clause : reply.split("[，。！？；,!?\\n]")) {
+            if (clause.matches(".*(?:不用|无需|不必|不要求|不需要|可以不|先不|不要).*")) continue;
+            if (clause.matches(".*(?:读|看|圈出|标出)(?:一眼|一下|完|一看|一读)?(?:第?一(?:小|自然)?段|目录|小节|题目|已知条件).*")) return true;
+        }
+        return false;
     }
     private static boolean wantsSimpler(String text) {
         return text.contains("太难") || text.contains("更简单") || text.contains("再简单一点");

@@ -129,6 +129,90 @@ class HybridKnowledgeTest {
         assertTrue(garden.garden(auth).data().garden().tasks.isEmpty()); assertNotNull(reply.confirmationToken());
     }
 
+    @Test void modelCanExcludeDefaultAndChooseAnEvidencedAlternative() throws Exception {
+        var mapper = new ObjectMapper(); var repo = new MemoryGardenRepository(mapper);
+        var garden = new GardenController(repo, true, Clock.systemUTC());
+        var client = new DoubaoClient(mapper, "synthetic", "synthetic", "https://example.invalid") {
+            int calls;
+            @Override public AgentResult completeAgent(List<Map<String,Object>> messages, List<Map<String,Object>> tools, String choice) {
+                String system = messages.getFirst().get("content").toString();
+                String plan = system.substring(system.lastIndexOf("本轮流程约束："));
+                assertTrue(plan.contains("exam_outline") && plan.contains("exam_paragraph"));
+                assertFalse(plan.contains("\"action\"") || plan.contains("\"activityIds\""));
+                if (++calls == 1) return new AgentResult("", List.of(
+                    new ToolCall("k", "search_knowledge_base", "{\"query\":\"复习启动 只读一小段复习资料\"}"),
+                    new ToolCall("s", "search_activities", "{\"blocker\":\"START\",\"avoidActivityIds\":[\"exam_outline\"]}")), "");
+                if (calls == 2) {
+                    String offered = messages.getLast().get("content").toString();
+                    assertFalse(offered.contains("exam_outline"));
+                    assertTrue(offered.contains("exam_paragraph"));
+                    return new AgentResult("", List.of(new ToolCall("p", "propose_action",
+                        "{\"activityId\":\"exam_paragraph\",\"reason\":\"眼前的内容可以直接读一段。\"}")), "");
+                }
+                return new AgentResult("{\"reply\":\"讲义已经打开了，可以直接从第一段开始。\",\"needHelp\":false,\"phase\":\"RECOMMEND\",\"activityIds\":[\"exam_paragraph\"],\"citationIds\":[\"activity-exam_paragraph\"]}", List.of(), "");
+            }
+        };
+        var chat = new GardenChatController(repo, client, mapper); chat.setKnowledgeBase(KnowledgeBaseTest.reviewed());
+        String auth = "Bearer " + garden.session(new GardenController.Consent(true)).data().token();
+        var history = List.of(new GardenChatController.Message("user", "不知道从哪开始"));
+        String input = "我有两分钟，手边的讲义已经翻开，我想读一点内容。";
+        var local = chat.chat(auth, new GardenChatController.Input(input, false, false, history)).data();
+        assertEquals("exam_outline", local.activities().getFirst().id());
+        var reply = chat.chat(auth, new GardenChatController.Input(input, true, false, history)).data();
+        assertEquals("doubao", reply.source(), reply.notice());
+        assertEquals("exam_paragraph", reply.activities().getFirst().id());
+        assertEquals("exam_paragraph", reply.citations().getFirst().activityId());
+        assertTrue(reply.recommendationReason().contains("一小段"));
+        assertNotNull(reply.confirmationToken());
+        assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings={"valid", "forged", "risk", "extra", "help", "mismatch"})
+    void inlineProposalStillRequiresCheckedTextAndCurrentEvidence(String scenario) throws Exception {
+        var mapper = new ObjectMapper(); var repo = new MemoryGardenRepository(mapper);
+        var garden = new GardenController(repo, true, Clock.systemUTC());
+        var client = new DoubaoClient(mapper, "synthetic", "synthetic", "https://example.invalid") {
+            int calls;
+            @Override public AgentResult completeAgent(List<Map<String,Object>> messages, List<Map<String,Object>> tools, String choice) {
+                if (++calls == 1) return new AgentResult("", List.of(
+                    new ToolCall("k", "search_knowledge_base", "{\"query\":\"复习启动 打开资料\"}"),
+                    new ToolCall("s", "search_activities", "{\"blocker\":\"START\"}")), "");
+                assertEquals(2, calls, "do not request another completion after an inline proposal");
+                String text = switch (scenario) {
+                    case "mismatch" -> "开始读第一段就可以。";
+                    case "risk" -> "伤害自己";
+                    case "extra" -> "已帮你添加到任务簿";
+                    default -> "先打开一份资料就可以停下。";
+                };
+                String citation = scenario.equals("forged") ? "activity-exam_outline" : "activity-exam_open";
+                return new AgentResult("UNVALIDATED", List.of(new ToolCall("p", "propose_action",
+                    mapper.valueToTree(Map.of("activityId","exam_open", "reason","减轻负担", "needHelp",scenario.equals("help"),
+                        "reply",text, "citationId",citation)).toString())), "");
+            }
+        };
+        var chat = new GardenChatController(repo, client, mapper); chat.setKnowledgeBase(KnowledgeBaseTest.reviewed());
+        String auth = "Bearer " + garden.session(new GardenController.Consent(true)).data().token();
+        var reply = chat.chat(auth, new GardenChatController.Input("只打开一份资料", true, false,
+            List.of(new GardenChatController.Message("user","资料太多")))).data();
+        assertEquals(2, client.calls);
+        assertFalse(reply.text().contains("UNVALIDATED"));
+        if (scenario.equals("valid")) {
+            assertEquals("doubao", reply.source(), reply.notice());
+            assertEquals("activity-exam_open", reply.citations().getFirst().id());
+            assertNotNull(reply.confirmationToken());
+        } else if (scenario.equals("risk") || scenario.equals("help")) {
+            assertTrue(reply.needHelp());
+            assertNull(reply.confirmationToken());
+        } else {
+            assertEquals("fallback", reply.source());
+            assertTrue(reply.citations().isEmpty());
+            assertFalse(reply.text().contains("已帮你"));
+            assertFalse(reply.text().contains("读第一段"));
+        }
+        assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
+    }
+
     @Test void riskStopsBeforeAnyKnowledgeOrModelCall() throws Exception {
         var mapper = new ObjectMapper(); var repo = new MemoryGardenRepository(mapper);
         var garden = new GardenController(repo, true, Clock.systemUTC());
