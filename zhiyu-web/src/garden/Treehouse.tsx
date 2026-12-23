@@ -27,15 +27,27 @@ const toolNames:Record<string,string>={
   query_garden_state:'请求花园资料', search_knowledge_base:'检索知识',
   search_activities:'查找行动', propose_action:'提出建议', create_task:'请求创建任务'
 }
-function ToolTrace({calls,shared}:{calls:string[];shared:boolean}) {
+type ToolResult = {name:string;status:'ok'|'empty'|'rejected'|'unavailable';summary:string}
+function ToolTrace({calls,results,shared}:{calls:string[];results?:ToolResult[];shared:boolean}) {
+  const verified = results?.length===calls.length && results.every((step,i)=>step.name===calls[i]) ? results : undefined
+  const labels = {ok:'已执行',empty:'无结果',rejected:'已拒绝',unavailable:'暂不可用'}
+  const rejected = verified?.filter(step=>step.status==='rejected').length
   return <details className="knowledge-sources tool-log">
-    <summary>工具请求 · {calls.length} 次</summary>
-    <ol>{calls.map((call,i)=><li key={i}>
-      {toolNames[call]??'其他请求'} <code>{call}</code>
-      {call==='query_garden_state'&&!shared&&<small>未授权读取，未提供花园或反馈数据。</small>}
-      {call==='create_task'&&<small>聊天工具不能直接创建任务。</small>}
-    </li>)}</ol>
-    <small>按请求顺序展示。工具可能被拒绝，实际引用请查看来源。</small>
+    <summary>工具请求 · {calls.length} 次{rejected ? ` · ${rejected} 次被拒绝` : ''}</summary>
+    <ol>{calls.map((call,i)=>{
+      const step=verified?.[i]
+      const known=Object.prototype.hasOwnProperty.call(toolNames,call)
+      return <li key={i}>
+        <strong>{known?toolNames[call]:'其他请求'}</strong>
+        {step && <span className="tool-state" data-state={step.status}>{labels[step.status]}</span>}
+        {step ? <small>{step.summary}</small> : <>
+          {call==='query_garden_state'&&!shared&&<small>未授权读取，未提供花园或反馈数据。</small>}
+          {call==='create_task'&&<small>聊天工具不能直接创建任务。</small>}
+        </>}
+        {known&&<code>{call}</code>}
+      </li>
+    })}</ol>
+    <small>{verified?'以上为本轮处理记录，最终引用见来源与审核状态。':'仅显示请求顺序，执行结果未返回。'}</small>
   </details>
 }
 type Phase = 'CLARIFY' | 'RECOMMEND' | 'PAUSE' | 'SAFETY' | 'EXPLAIN'
@@ -75,8 +87,8 @@ function SourceLabels({citations,activitySources}:{citations:Citation[];activity
   </div>)}</details>
 }
 type Citation = { id:string; title:string; source:string; content:string; sourceLocator?:string; sourceRelation?:string; boundary:string; version:string; reviewStatus:'PENDING'|'APPROVED'|'REJECTED'; reviewer:string; reviewedAt:string }
-type Reply = { text: string; source: string; notice: string; needHelp: boolean; activities: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
-type Message = { dismissed?: boolean; entryId?: string; role: 'user' | 'assistant'; text: string; notice?: string; activities?: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
+type Reply = { text: string; source: string; notice: string; needHelp: boolean; activities: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; toolResults?: ToolResult[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
+type Message = { dismissed?: boolean; entryId?: string; role: 'user' | 'assistant'; text: string; notice?: string; activities?: Activity[]; phase?: Phase; recommendationReason?: string; toolTrace?: string[]; toolResults?: ToolResult[]; confirmationToken?: string; citations?:Citation[]; activitySources?:Citation[]; retrievalStatus?:string; retrievalTrace?:RetrievalTrace[] }
 export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:{onTasks:()=>void;garden:Garden;busy:boolean;onHelp:()=>void;onBreathe:()=>void;onSelect:(id:string)=>void;onAdd:(activity:Activity,entryId?:string,confirmationToken?:string)=>Promise<Garden|null>}) {
   const latest=garden.entries[garden.entries.length-1]
   const [targetId,setTargetId]=useState(latest?.id??'')
@@ -184,7 +196,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
     try {
       const result=await streamRequest<Reply>('/chat/stream',{text:submittedText,cloudConsent:cloud,ignoreLocalFeedback:!cloud&&!localFeedback,includeGardenContext:cloud&&context,includeActionFeedback:cloud&&shareFeedback,entryId:target?.id,history},setStreamStatus,chunk=>setStreamText(previous=>previous+chunk))
       if(!alive.current)return
-      setMessages(previous=>[...previous,{role:'assistant',entryId:target?.id,text:result.text,notice:result.notice,activities:result.activities,phase:result.phase,recommendationReason:result.recommendationReason,toolTrace:result.toolTrace,confirmationToken:result.confirmationToken,citations:result.citations,activitySources:result.activitySources,retrievalStatus:result.retrievalStatus,retrievalTrace:result.retrievalTrace}])
+      setMessages(previous=>[...previous,{role:'assistant',entryId:target?.id,text:result.text,notice:result.notice,activities:result.activities,phase:result.phase,recommendationReason:result.recommendationReason,toolTrace:result.toolTrace,toolResults:result.toolResults,confirmationToken:result.confirmationToken,citations:result.citations,activitySources:result.activitySources,retrievalStatus:result.retrievalStatus,retrievalTrace:result.retrievalTrace}])
       if(fromDraft)setDraft('')
       if(result.needHelp){setSafetyPaused(true);onHelp()}
     } catch(e) {if(alive.current){setMessages(previous=>previous[previous.length-1]?.role==='user'?previous.slice(0,-1):previous);setError((e as Error).message)}}
@@ -236,7 +248,7 @@ export function Treehouse({garden,busy,onHelp,onBreathe,onSelect,onAdd,onTasks}:
               {message.role==='assistant'&&<><KnowledgeTrace trace={message.retrievalTrace??[]} /><SourceLabels citations={message.citations??[]} activitySources={message.activitySources??[]} /></>}
               {message.notice&&<small className="reply-source">{message.notice}</small>}
               {message.toolTrace && message.toolTrace.length > 0 &&
-                <ToolTrace calls={message.toolTrace} shared={context||shareFeedback}/>}
+                <ToolTrace calls={message.toolTrace} results={message.toolResults} shared={context||shareFeedback}/>}
               {!safetyPaused&&message.activities?.map(activity=>
                 <article key={activity.id} className="study-action-card" aria-label="复习行动建议">
                   <header><strong>{activity.title}</strong><span>约 {activity.minutes} 分钟</span></header>

@@ -116,6 +116,32 @@ test('cloud, garden and feedback consents are independent and revocation clears 
   } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
 })
 
+test('tool results distinguish matches, empty results and refused writes on a small screen',async({page})=>{
+  const headers=await enter(page)
+  const toolResults=[
+    {name:'search_knowledge_base',status:'ok',summary:'已找到 2 条相关知识。'},
+    {name:'search_activities',status:'empty',summary:'没有符合条件的行动。'},
+    {name:'create_task',status:'rejected',summary:'已阻止写入，只有你确认后才会添加任务。'}
+  ]
+  await page.route('**/api/garden/chat/status',route=>route.fulfill({json:{data:{configured:true}}}))
+  await page.route('**/api/garden/chat/stream',route=>route.fulfill({contentType:'text/event-stream',body:chatStream({
+    text:'先看看手边有哪些材料。',source:'fallback',notice:'本地引导',needHelp:false,phase:'CLARIFY',activities:[],
+    toolTrace:toolResults.map(step=>step.name),toolResults
+  })}))
+  try {
+    await page.setViewportSize({width:360,height:640})
+    await openChat(page)
+    await page.getByRole('checkbox',{name:/使用豆包：/}).check()
+    await send(page,'复习资料有点多')
+    const log=page.locator('.tool-log')
+    await log.getByText('工具请求 · 3 次 · 1 次被拒绝').click()
+    await expect(log.locator('.tool-state')).toHaveText(['已执行','无结果','已拒绝'])
+    await expect(log.locator('li small')).toHaveText(toolResults.map(step=>step.summary))
+    await expect(page.getByRole('button',{name:/加入任务簿：/})).toHaveCount(0)
+    await checkWidths(page,'tool-results')
+  } finally {expect((await page.request.delete(base,{headers})).ok()).toBeTruthy()}
+})
+
 test('a slow cloud reply shows real waiting time without resending the message',async({page})=>{
   const headers=await enter(page)
   let release!:()=>void

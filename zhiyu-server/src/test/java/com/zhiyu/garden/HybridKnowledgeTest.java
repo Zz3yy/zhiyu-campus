@@ -46,6 +46,8 @@ class HybridKnowledgeTest {
         var reply = chat.chat(auth, new GardenChatController.Input("在学习考研英语的时候，我感觉太难了", true, false, List.of())).data();
         assertEquals("doubao", reply.source());
         assertEquals("CLARIFY", reply.phase());
+        assertFalse(reply.notice().contains("工具"));
+        assertTrue(reply.toolResults().isEmpty());
         assertTrue(reply.retrievalTrace().isEmpty());
         assertTrue(reply.citations().isEmpty());
     }
@@ -86,6 +88,7 @@ class HybridKnowledgeTest {
                 int calls;
                 @Override public AgentResult completeAgent(List<Map<String,Object>> messages, List<Map<String,Object>> tools, String choice) {
                     if (++calls == 1) return new AgentResult("", List.of(new ToolCall("k1", "search_knowledge_base", "{\"query\":\"间隔重复的基本原理\"}")), "");
+                    assertTrue(messages.getLast().get("content").toString().contains("字符串的数组"));
                     if (calls == 2) return new AgentResult("", List.of(new ToolCall("k2", "search_knowledge_base", "{\"query\":\"自我关怀不是放弃目标\",\"cognitive_load\":\"low\"}")), "");
                     return new AgentResult("{\"reply\":\"自我关怀可以与承担学习责任并存，并不保证成绩。\",\"needHelp\":false,\"phase\":\"EXPLAIN\",\"activityIds\":[],\"citationIds\":[\""
                         + (stale ? "kb-spacing-concept" : "kb-self-compassion-concept") + "\"]}", List.of(), "");
@@ -95,6 +98,11 @@ class HybridKnowledgeTest {
             String auth = "Bearer " + garden.session(new GardenController.Consent(true)).data().token();
             var reply = chat.chat(auth, new GardenChatController.Input("解释一下间隔重复和自我关怀", true, false, List.of())).data();
             assertEquals(stale ? "fallback" : "doubao", reply.source(), reply.notice());
+            if (stale) {
+                assertFalse(reply.text().contains("没有适用的已审核资料"));
+                assertTrue(reply.citations().isEmpty());
+                assertFalse(reply.notice().contains("。；"));
+            }
             assertEquals(3, reply.retrievalTrace().size());
             assertEquals(List.of("search_knowledge_base", "search_knowledge_base"), reply.toolTrace());
             assertTrue(reply.activities().isEmpty()); assertNull(reply.confirmationToken());
@@ -160,6 +168,9 @@ class HybridKnowledgeTest {
         assertEquals("exam_outline", local.activities().getFirst().id());
         var reply = chat.chat(auth, new GardenChatController.Input(input, true, false, history)).data();
         assertEquals("doubao", reply.source(), reply.notice());
+        assertEquals(reply.toolTrace(), reply.toolResults().stream().map(GardenChatController.ToolResult::name).toList());
+        assertTrue(reply.toolResults().stream().allMatch(step -> "ok".equals(step.status())));
+        assertTrue(reply.toolResults().getLast().summary().contains("未写入任务簿"));
         assertEquals("exam_paragraph", reply.activities().getFirst().id());
         assertEquals("exam_paragraph", reply.citations().getFirst().activityId());
         assertTrue(reply.recommendationReason().contains("一小段"));
@@ -246,6 +257,21 @@ class HybridKnowledgeTest {
         var reply = chat.chat(auth, new GardenChatController.Input("担心学不会", true, false,
             List.of(new GardenChatController.Message("user", "我明天要考试")))).data();
         assertEquals("fallback", reply.source()); assertTrue(reply.citations().isEmpty());
+        assertEquals("rejected", reply.toolResults().getLast().status());
+        assertTrue(reply.toolResults().getLast().summary().contains("不在本轮候选"));
+    }
+
+    @Test void toolSummariesHideArgumentsAndSeparateMissingResultsFromRejectedRequests() throws Exception {
+        var mapper = new ObjectMapper();
+        var empty = GardenChatController.summarizeTool("search_activities", mapper.valueToTree(Map.of("ok",true,"activities",List.of())));
+        assertEquals("empty", empty.status());
+        var denied = GardenChatController.summarizeTool("query_garden_state", mapper.valueToTree(Map.of("ok",false,"reason","action_feedback_not_authorized")));
+        assertEquals("rejected", denied.status());
+        var data = mapper.valueToTree(Map.of("ok",true,"feedback",List.of("PRIVATE")));
+        var shared = GardenChatController.summarizeTool("query_garden_state",data);
+        assertTrue(shared.summary().contains("行动反馈"));
+        assertFalse(shared.toString().contains("PRIVATE"));
+        assertEquals("unknown", GardenChatController.summarizeTool("PRIVATE",data).name());
     }
 
     @Test void repeatedSearchesStopAtBudgetAndCannotCreateTasks() throws Exception {
@@ -261,6 +287,8 @@ class HybridKnowledgeTest {
         String auth = "Bearer " + garden.session(new GardenController.Consent(true)).data().token();
         var reply = chat.chat(auth, new GardenChatController.Input("什么是执行意图", true, false, List.of())).data();
         assertEquals("fallback", reply.source()); assertEquals(4, reply.retrievalTrace().size());
+        assertTrue(reply.toolResults().stream().anyMatch(step -> step.summary().contains("次数上限")));
+        assertTrue(reply.toolResults().getLast().summary().contains("阻止写入"));
         assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
     }
 }

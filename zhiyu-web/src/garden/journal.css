@@ -107,7 +107,10 @@
 .study-action-reason strong {display:block;margin-bottom:3px;font-size:12px}
 .tree-message .g-button {min-height:42px;font-size:13px}
 .tool-log ol {padding-left:20px;font-size:12px;line-height:1.85}
-.tool-log code {font-size:11px;overflow-wrap:anywhere}
+.tool-log li + li {margin-top:9px}
+.tool-log code {font-size:11px;overflow-wrap:anywhere;color:#4c6146}
+.tool-log .tool-state {margin-left:8px;color:#79551c;font-weight:600}
+.tool-log .tool-state[data-state="ok"] {color:#31653c}
 .tool-log small {display:block;color:#4c6146;line-height:1.65}
 .treehouse .chat-compose-dock .treehouse-privacy {color:#4c6146;font-size:11px}
 @media(max-width:760px) {

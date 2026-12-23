@@ -96,17 +96,18 @@ public class GardenChatController {
         }
     }
     public record Status(String provider, boolean configured, List<String> missingConfig) {}
+    public record ToolResult(String name, String status, String summary) {}
     public record Reply(String text, String source, String notice, boolean needHelp,
                         List<ActivityCatalog.Activity> activities, String phase, String recommendationReason,
                         List<String> toolTrace, String confirmationToken,
                         List<KnowledgeBase.Citation> citations, List<KnowledgeBase.Citation> activitySources, String retrievalStatus,
-                        List<KnowledgeBase.Trace> retrievalTrace) {
+                        List<KnowledgeBase.Trace> retrievalTrace, List<ToolResult> toolResults) {
         public Reply(String text, String source, String notice, boolean needHelp,
                      List<ActivityCatalog.Activity> activities, String phase, String recommendationReason,
                      List<String> toolTrace, String confirmationToken, List<KnowledgeBase.Citation> citations,
                      List<KnowledgeBase.Citation> activitySources, String retrievalStatus) {
             this(text, source, notice, needHelp, activities, phase, recommendationReason, toolTrace, confirmationToken,
-                citations, activitySources, retrievalStatus, List.of());
+                citations, activitySources, retrievalStatus, List.of(), List.of());
         }
         public Reply(String text, String source, String notice, boolean needHelp,
                      List<ActivityCatalog.Activity> activities, String phase, String recommendationReason,
@@ -243,7 +244,7 @@ public class GardenChatController {
         if (knowledge != null && Set.of("RECOMMEND", "EXPLAIN").contains(plan.phase())
                 && Set.of("NO_APPROVED_CONTENT", "UNAVAILABLE").contains(retrieval.status())) {
             return ApiResponse.success(withRetrieval(localGuide(plan, "暂未检索到已审核的适用依据，本轮使用本地引导、未调用豆包。检索状态：" + retrieval.status(),
-                List.of(), owner, input.entryId()), List.of(new KnowledgeBase.Trace("initial", retrieval))));
+                List.of(), owner, input.entryId()), List.of(new KnowledgeBase.Trace("initial", retrieval)), List.of()));
         }
 
         List<Map<String,Object>> messages = new ArrayList<>();
@@ -287,7 +288,7 @@ public class GardenChatController {
                 failure = "知识检索工作流达到本轮时间预算，改用本地引导"; break;
             }
             turns++;
-            progress.accept(turn == 0 ? "正在等待豆包回应。" : "工具处理完成，正在继续整理回应。");
+            if (turn == 0) progress.accept("正在等待豆包回应。");
             String toolChoice = Set.of("RECOMMEND", "EXPLAIN").contains(plan.phase()) && toolSession.trace.isEmpty() ? "required" : "auto";
             var result = timing.model(() -> client.completeAgent(messages, tools, toolChoice));
             if (!result.notice().isBlank()) { failure = result.notice(); break; }
@@ -304,12 +305,14 @@ public class GardenChatController {
                 }
                 assistant.put("tool_calls", calls); messages.add(assistant);
                 for (var call : result.toolCalls()) {
-                    toolSession.trace.add(call.name());
-                    messages.add(Map.of("role", "tool", "tool_call_id", call.id(),
-                        "content", timing.tool(() -> executeTool(call, toolSession))));
+                    String output = timing.tool(() -> executeTool(call, toolSession));
+                    ToolResult step = summarizeTool(call.name(), mapper.readTree(output));
+                    toolSession.results.add(step);
+                    toolSession.trace.add(step.name());
+                    messages.add(Map.of("role", "tool", "tool_call_id", call.id(), "content", output));
+                    if (toolSession.needHelp) return ApiResponse.success(help());
+                    progress.accept(step.summary());
                 }
-                if (toolSession.needHelp) return ApiResponse.success(help());
-                progress.accept("已完成本轮工具处理，正在检查下一步。");
                 // Only a single successful proposal can end the turn. A later tool may invalidate it.
                 if (toolSession.proposalReply == null || result.toolCalls().size() != 1) continue;
                 content = toolSession.proposalReply;
@@ -341,14 +344,14 @@ public class GardenChatController {
                 failure = "豆包引用未匹配本轮检索依据，改用本地引导"; break;
             }
             return ApiResponse.success(withRetrieval(new Reply(answer.reply(), "doubao",
-                "豆包生成回复 · 服务端工具调用已校验 · AI 内容可能有误，不替代专业支持", false,
+                "豆包生成回复 · AI 内容可能有误，不替代专业支持", false,
                 selected == null ? List.of() : List.of(selected), plan.phase(), plan.reasonFor(selected), List.copyOf(toolSession.trace),
                 issueConfirmation(owner, selected, input.entryId()), citations,
-                sources(selected == null ? List.of() : List.of(selected)), retrieval.mode() + ":" + retrieval.status()), toolSession.retrievalTrace));
+                sources(selected == null ? List.of() : List.of(selected)), retrieval.mode() + ":" + retrieval.status()), toolSession.retrievalTrace, toolSession.results));
         }
         log.warn("Doubao workflow fell back: turns={}, toolCalls={}, reason={}", turns, toolSession.trace.size(), failure.isBlank() ? "incomplete" : failure);
         return ApiResponse.success(withRetrieval(localGuide(plan,
-            (failure.isBlank() ? "豆包工作流未完成" : failure) + "；当前显示本地引导；本次内容可能已发送给服务商。", toolSession.trace, owner, input.entryId()), toolSession.retrievalTrace));
+            (failure.isBlank() ? "豆包工作流未完成。" : failure.replaceFirst("[。；]+$", "") + "。") + "当前显示本地引导，本次内容可能已发送给服务商。", toolSession.trace, owner, input.entryId()), toolSession.retrievalTrace, toolSession.results));
     }
 
     @PostMapping("/tools/create_task")
@@ -377,6 +380,36 @@ public class GardenChatController {
         }
         if (value == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "花园会话已失效，请重新进入");
         return ApiResponse.success(value);
+    }
+
+    // Only fixed labels and counts reach the page. Never echo arguments or returned garden data.
+    static ToolResult summarizeTool(String name, com.fasterxml.jackson.databind.JsonNode output) {
+        if (!Set.of("search_knowledge_base", "search_activities", "propose_action", "query_garden_state", "create_task").contains(name))
+            return new ToolResult("unknown", "rejected", "已拒绝未开放的工具。");
+        if (!output.path("ok").asBoolean()) {
+            if ("NO_MATCH".equals(output.path("status").asText()))
+                return new ToolResult(name, "empty", "没有找到符合条件的知识。");
+            if ("UNAVAILABLE".equals(output.path("status").asText()))
+                return new ToolResult(name, "unavailable", "知识检索暂时不可用。");
+            return new ToolResult(name, "rejected", switch (output.path("reason").asText()) {
+                case "garden_context_not_authorized", "action_feedback_not_authorized" -> "未授权读取，未提供花园或反馈数据。";
+                case "requires_user_confirmation" -> "已阻止写入，只有你确认后才会添加任务。";
+                case "retrieval_budget_exhausted" -> "已达到本轮知识检索次数上限。";
+                case "invalid_tool_arguments" -> "请求参数不符合要求，已拒绝。";
+                case "activity_not_in_search_results" -> "行动不在本轮候选中，已拒绝。";
+                default -> "请求未通过本轮规则检查。";
+            });
+        }
+        return switch (name) {
+            case "search_knowledge_base" -> new ToolResult(name, "ok", "已找到 " + output.path("citations").size() + " 条相关知识。");
+            case "search_activities" -> output.path("activities").isEmpty()
+                ? new ToolResult(name, "empty", "没有符合条件的行动。")
+                : new ToolResult(name, "ok", "已筛选出 " + output.path("activities").size() + " 个候选行动。");
+            case "propose_action" -> new ToolResult(name, "ok", "已提出一个行动，未写入任务簿。");
+            case "query_garden_state" -> new ToolResult(name, "ok", output.has("garden") && output.has("feedback")
+                ? "已查询授权的花园资料和行动反馈。" : output.has("garden") ? "已查询授权的花园资料。" : "已查询授权的行动反馈。");
+            default -> new ToolResult(name, "rejected", "聊天工具不能直接创建任务。");
+        };
     }
 
     private String executeTool(DoubaoClient.ToolCall call, ToolSession session) {
@@ -422,9 +455,19 @@ public class GardenChatController {
         // Re-query replaces evidence and invalidates previous proposals: old hits cannot authorize a new plan.
         session.evidence = result.citations(); session.searched = false; session.proposed = null; session.candidates.clear();
         session.knowledgeSearched = "MATCHED".equals(result.status());
+        String guidance = "未找到适用依据，可在预算内改写查询，仍无结果则说明缺口并使用本地兜底";
+        if (session.knowledgeSearched) {
+            guidance = "只引用当前结果，需要行动时再搜索行动目录";
+            if ("EXPLAIN".equals(session.plan.phase())) {
+                guidance = """
+                    如已找到所问原理，直接输出 JSON。用用户的例子解释原理及局限，不增加任务。
+                    {"phase":"EXPLAIN","reply":"简短说明","needHelp":false,"activityIds":[],"citationIds":["实际引用的条目ID"]}
+                    citationIds 必须是含 1 至 3 个字符串的数组，只复制本次 citations 中实际使用的 id，不能填对象、标题或上轮 ID。
+                    """;
+            }
+        }
         return mapper.writeValueAsString(Map.of("ok", session.knowledgeSearched, "status", result.status(),
-            "filters", result.filters(), "citations", modelEvidence(result.citations()),
-            "guidance", session.knowledgeSearched ? "只引用当前结果；需要行动时再搜索行动目录" : "未找到适用依据；可在预算内改写查询，仍无结果则说明缺口并使用本地兜底"));
+            "filters", result.filters(), "citations", modelEvidence(result.citations()), "guidance", guidance));
     }
 
     private String queryGardenState(com.fasterxml.jackson.databind.JsonNode args, ToolSession session)
@@ -522,6 +565,7 @@ public class GardenChatController {
         final List<StudyAgentPolicy.Feedback> feedback; final List<String> trace = new ArrayList<>();
         final List<ActivityCatalog.Activity> candidates = new ArrayList<>();
         final List<KnowledgeBase.Trace> retrievalTrace = new ArrayList<>();
+        final List<ToolResult> results = new ArrayList<>();
         KnowledgeBase.Filters filters = KnowledgeBase.Filters.none();
         Set<String> allowed = Set.of();
         int knowledgeCalls;
@@ -555,10 +599,10 @@ public class GardenChatController {
     private List<KnowledgeBase.Citation> sources(List<ActivityCatalog.Activity> activities) {
         return knowledge == null ? List.of() : activities.stream().map(a -> knowledge.activitySource(a.id())).filter(Objects::nonNull).toList();
     }
-    private static Reply withRetrieval(Reply reply, List<KnowledgeBase.Trace> trace) {
+    private static Reply withRetrieval(Reply reply, List<KnowledgeBase.Trace> trace, List<ToolResult> results) {
         String status = trace.isEmpty() ? reply.retrievalStatus() : trace.getLast().result().mode() + ":" + trace.getLast().result().status();
         return new Reply(reply.text(), reply.source(), reply.notice(), reply.needHelp(), reply.activities(), reply.phase(), reply.recommendationReason(),
-            reply.toolTrace(), reply.confirmationToken(), reply.citations(), reply.activitySources(), status, List.copyOf(trace));
+            reply.toolTrace(), reply.confirmationToken(), reply.citations(), reply.activitySources(), status, List.copyOf(trace), List.copyOf(results));
     }
     private String issueConfirmation(String owner, ActivityCatalog.Activity activity, String entryId) {
         if (activity == null || !activity.id().startsWith("exam_")) return null;
