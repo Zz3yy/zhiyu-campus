@@ -53,7 +53,9 @@ class Provider(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        size = int(self.headers['Content-Length'])
+        payload = json.loads(self.rfile.read(size))
+        self.server.request_bytes += size
         case = self.server.case
         self.server.calls += 1
         body = encode({'choices': [response(payload, case)]})
@@ -70,7 +72,7 @@ class Provider(BaseHTTPRequestHandler):
 
 
 def measure(base, provider, case):
-    provider.case, provider.calls = case, 0
+    provider.case, provider.calls, provider.request_bytes = case, 0, 0
     headers = {'Content-Type': 'application/json'}
 
     def request(path='', body=None, method=None):
@@ -115,7 +117,7 @@ def measure(base, provider, case):
             snapshot = json.load(res)['data']
             if snapshot['storageMode'] != 'memory' or snapshot['garden']['tasks']:
                 raise RuntimeError('unexpected storage or task creation')
-        return provider.calls, round(first, 1), round(done, 1)
+        return provider.calls, round(first, 1), round(done, 1), provider.request_bytes
     finally:
         request(method='DELETE').close()
 
@@ -148,7 +150,7 @@ def run(jar, count):
             for case in ('clarify', 'recommend', 'timeout'):
                 measure(base, provider, case)
                 rows = [measure(base, provider, case) for _ in range(count)]
-                print(case, 'median(calls, firstMs, completeMs)', [statistics.median(c) for c in zip(*rows)], rows)
+                print(case, 'median(calls, firstMs, completeMs, requestBytes)', [statistics.median(c) for c in zip(*rows)], rows)
                 stats = [dict(re.findall(r'(\w+)=(\d+)', line))
                          for line in log.read_text(encoding='utf-8', errors='replace').splitlines()
                          if 'Chat stream completed phase=' in line]

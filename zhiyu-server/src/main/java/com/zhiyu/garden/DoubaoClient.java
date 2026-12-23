@@ -20,6 +20,8 @@ public class DoubaoClient {
     private final String key, model, baseUrl;
     private final HttpClient http;
     private final Duration requestTimeout;
+    @Value("${ai.doubao.fast-study:true}")
+    private boolean fastStudy = true;
 
     @org.springframework.beans.factory.annotation.Autowired
     public DoubaoClient(ObjectMapper mapper, @Value("${ai.doubao.api-key:}") String key,
@@ -90,6 +92,10 @@ public class DoubaoClient {
         try {
             Map<String,Object> payload = new LinkedHashMap<>();
             payload.put("model", model); payload.put("messages", messages); payload.put("max_tokens", 900); payload.put("stream", false);
+            // Leave other model IDs (including ep-* aliases) on their provider defaults.
+            if (fastStudy && model.equals("doubao-seed-2-1-lite-260915")) {
+                payload.put("thinking", Map.of("type", "disabled"));
+            }
             if (!tools.isEmpty()) {
                 payload.put("tools", tools);
                 payload.put("tool_choice", toolChoice == null || toolChoice.isBlank() ? "auto" : toolChoice);

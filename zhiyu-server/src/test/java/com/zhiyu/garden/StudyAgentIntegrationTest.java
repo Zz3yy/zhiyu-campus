@@ -49,6 +49,20 @@ class StudyAgentIntegrationTest {
         auth="Bearer "+garden.session(new GardenController.Consent(true)).data().token();
     }
     @AfterEach void close() { if(server!=null)server.stop(0); }
+    @Test void fastStudyOnlyOverridesTheVerifiedModelAndCanBeDisabled() throws Exception {
+        for (String id : List.of("doubao-seed-2-1-lite-260915", "ep-test", "other-model")) {
+            var client = new DoubaoClient(mapper, "synthetic", id, "http://127.0.0.1:" + server.getAddress().getPort() + "/api/v3");
+            chat = new GardenChatController(repository, client, mapper);
+            assertEquals("doubao", ask(true, false, false, true).source());
+            var payload = mapper.readTree(received.get());
+            if (id.equals("doubao-seed-2-1-lite-260915")) {
+                assertEquals("disabled", payload.at("/thinking/type").asText());
+                org.springframework.test.util.ReflectionTestUtils.setField(client, "fastStudy", false);
+                assertEquals("doubao", ask(true, false, false, false).source());
+                assertFalse(mapper.readTree(received.get()).has("thinking"));
+            } else assertFalse(payload.has("thinking"));
+        }
+    }
     GardenChatController.Reply ask(boolean cloud,boolean context,boolean feedback,boolean clarified) throws Exception {
         return chat.chat(auth,new GardenChatController.Input("不知道从哪里开始",cloud,context,feedback,clarified?history:List.of())).data();
     }

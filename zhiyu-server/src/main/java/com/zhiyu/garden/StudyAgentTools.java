@@ -8,7 +8,7 @@ import java.util.Map;
 final class StudyAgentTools {
     private StudyAgentTools() {}
 
-    private static final Map<String, Object> KNOWLEDGE = function("search_knowledge_base", "主动检索已审核的考试压力知识。推荐前至少成功调用一次。可根据不适用、太难或无帮助的反馈改写查询再次检索，每轮最多三次；返回真实分数与来源。没有依据时说明缺口，不编造练习。时间和场景不能放宽用户明确限制。", Map.of(
+    private static final Map<String, Object> KNOWLEDGE = function("search_knowledge_base", "主动检索已审核的考试压力知识。推荐前至少成功调用一次。可根据不适用、太难或无帮助的反馈改写查询再次检索，每轮最多三次；返回正文、来源与适用边界。没有依据时说明缺口，不编造练习。时间和场景不能放宽用户明确限制。", Map.of(
             "type", "object", "properties", Map.of(
                 "query", Map.of("type", "string", "minLength", 1, "maxLength", 300),
                 "emotion", Map.of("type", "string", "enum", List.of("anxiety", "procrastination", "frustration", "confusion")),

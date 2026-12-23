@@ -71,6 +71,14 @@ class KnowledgeBaseTest {
                         new ToolCall("k", "search_knowledge_base", "{\"query\":\"复习启动 打开资料\"}"),
                         new ToolCall("s", "search_activities", "{\"blocker\":\"START\"}"),
                         new ToolCall("p", "propose_action", "{\"activityId\":\"exam_open\",\"reason\":\"先从打开资料开始。\"}")), "");
+                    var toolsSent = messages.stream().filter(m -> "tool".equals(m.get("role")))
+                        .map(m -> m.get("content").toString()).toList();
+                    assertTrue(toolsSent.getFirst().contains("\"boundary\""));
+                    assertTrue(toolsSent.getFirst().contains("\"content\""));
+                    assertFalse(toolsSent.getFirst().contains("\"hits\""));
+                    assertFalse(toolsSent.get(1).contains("\"content\""));
+                    assertTrue(toolsSent.get(1).contains("activity-exam_open"));
+                    assertFalse(messages.toString().contains("\"reviewer\""));
                     var proposal = messages.stream().filter(m -> "tool".equals(m.get("role")))
                         .map(m -> {
                             try { return mapper.readTree(m.get("content").toString()); }
@@ -90,6 +98,8 @@ class KnowledgeBaseTest {
                 List.of(new GardenChatController.Message("user", "资料太多")))).data();
             assertEquals(forged ? "fallback" : "doubao", reply.source());
             assertEquals(forged ? 0 : 1, reply.citations().size());
+            assertFalse(reply.retrievalTrace().getLast().result().hits().isEmpty());
+            if (!forged) assertFalse(reply.citations().getFirst().reviewer().isBlank());
             assertTrue(garden.garden(auth).data().garden().tasks.isEmpty());
         }
     }
